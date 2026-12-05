@@ -13,6 +13,7 @@ from app.core import installer
 from app.core import modscan
 from app.core import updates as U
 from app.core import versions as V
+from app.gui import cards as CARDS
 from app.gui import icons
 from app.gui.common import badge_image
 from app.online import net as N
@@ -20,9 +21,18 @@ from app.gui.common import (ACCENT, ACCENT_SOFT, APP_NAME, BORDER, CARD, CARD_HI
                             INFO_SOFT, MISS_ICON, MUTED, MUTED_SOFT, OK, OK_SOFT, RIGHT_CLICK, SEV_ICON, TAB_ON,
                             TAB_ON_HI, TEXT, UPD_ICON, VER_ICON, WARN, WARN_ICON, WARN_SOFT, DetailPane, Split, Tooltip,
                             Tree, button, clearable, copy_text, font, icon, open_folder, page_frame, pill,
-                            popup_menu, row_picture)
+                            popup_menu, row_picture, ctk_image, pick, px, units, NEON)
 
 ALL_MODS = "All mods"
+CARD_MIN, CARD_MAX, GAP, PAGE = 180, 236, 12, 80     # panel view: square cards (design units), cards per page
+
+
+class _CardItem:
+    """What cards.render needs to know about an installed mod."""
+    is_collection, children, glyph = False, 0, "library"
+
+    def __init__(self, m):
+        self.id, self.title = m.key, m.name
 ENABLED_FIRST = "Enabled first"
 SORT_FOR_COLUMN = {"name": "Name", "version": "Mod version", "game": "Game version", "size": "Size",
                    "files": "File count"}
@@ -85,6 +95,19 @@ class LibraryPage(ctk.CTkFrame):
         Tooltip(self.pset_filter, "Show the mods of one playset (green dot: the one Play starts). \"Paradox "
                                   "launcher\" playsets are read from the official launcher.")
         self._psets = {}                 # menu label -> ("app" | "launcher", name, [(key, on)])
+        vt = ctk.CTkFrame(bar, fg_color=CARD, corner_radius=10, border_width=1, border_color=BORDER)
+        vt.grid(row=0, column=5, padx=(8, 0))
+        self.view_btns = {}
+        for i, (name, ic, tip) in enumerate((("List", "list", "A compact list with every detail in columns"),
+                                             ("Panels", "grid", "Big pictures in a grid, like Browse"))):
+            b = ctk.CTkButton(vt, text="", image=icon(ic, 15), height=26, width=32, corner_radius=8,
+                              fg_color="transparent", hover_color=CARD_HI, command=lambda n=name: self.set_view(n))
+            b.grid(row=0, column=i, padx=2, pady=2)
+            Tooltip(b, f"{name}: {tip}")
+            self.view_btns[name] = b
+        self.view = app.cfg.get("lib_view", "List")
+        self.cards, self.sel_keys, self._card_token = {}, [], 0
+        self._cols, self._side, self._limit, self._layout_job = 1, CARD_MIN, PAGE, None
 
         info = ctk.CTkFrame(self, fg_color="transparent")
         info.grid(row=1, column=0, sticky="ew", pady=(8, 6))
@@ -121,11 +144,17 @@ class LibraryPage(ctk.CTkFrame):
         t.bind("<Delete>", lambda e: self.delete_mods(self.selected()))
         for ev in RIGHT_CLICK:
             t.bind(ev, self._context, add="+")
+        self.panel = ctk.CTkScrollableFrame(left, fg_color=CARD, corner_radius=12, border_width=1,
+                                            border_color=BORDER)
+        self.panel.grid(row=0, column=0, sticky="nsew")
+        self.panel.bind("<Configure>", lambda e: self._schedule_layout(), add="+")
+        self.more_btn = button(self.panel, "", self._show_more, height=34, icon_name="down")
         self.dp = DetailPane(split)
         self.dp.on_resize = self.show_detail
         split.add_pane(left, minsize=420, stretch="always")
         split.add_pane(self.dp, size=DETAIL_WIDTH, minsize=300, stretch="never", name="detail")
-        self.empty = ctk.CTkLabel(self.table, text="", text_color=MUTED, font=font(12))
+        self.empty = ctk.CTkLabel(left, text="", text_color=MUTED, font=font(12), fg_color=CARD)
+        self.set_view(self.view, save=False)
         self.show_detail()
 
     def on_show(self):
@@ -145,6 +174,14 @@ class LibraryPage(ctk.CTkFrame):
         if rows:
             self.table.tree.selection_set(rows[0])
             self.table.tree.see(rows[0])
+        if self.view == "Panels":
+            keys = [m.key for m in self.shown]
+            if key in keys:
+                if keys.index(key) >= self._limit:
+                    self._limit = (keys.index(key) // PAGE + 1) * PAGE
+                    self._render_panel()
+                self._set_sel([key])
+                self.after(80, lambda: self._scroll_to(key))
 
     # ---------------------------------------------------------------- settings-backed state
     def _ignored(self):
@@ -197,8 +234,20 @@ class LibraryPage(ctk.CTkFrame):
             f.append(UPD_ICON)
         return f
 
+    def roles(self):
+        """The roles of this game's mods (Paradox or Project Zomboid)."""
+        from app.analysis import pz as PZ, generic as GA
+        if self.app.is_generic():
+            return GA.GENERIC_ROLES
+        return PZ.PZ_ROLES if self.app.is_pz() else R.ROLES
+
     def refresh_view(self):
         """Mods (re)scanned or their state changed: summaries + table + detail."""
+        vals = ["All roles"] + [r.name for r in self.roles()]
+        if list(self.role_filter.cget("values")) != vals:
+            self.role_filter.configure(values=vals)
+            if self.role_filter.get() not in vals:
+                self.role_filter.set("All roles")
         mods = self.app.mods
         n = sum(1 for m in mods if m.conflicts and not m.ignored)
         ign = sum(1 for m in mods if m.ignored)
@@ -279,10 +328,15 @@ class LibraryPage(ctk.CTkFrame):
             self.by_row[rid] = m
             if m.key in sel:
                 t.selection_add(rid)
+        if self.view == "Panels":
+            self._limit = max(PAGE, self._limit)
+            self.sel_keys = [k for k in self.sel_keys if any(m.key == k for m in mods)]
+            self._render_panel()
         if not mods:
             msg = "No mods match." if self.app.mods else "No mods in this folder yet."
             self.empty.configure(text=msg, image=icon("library", 40, MUTED), compound="top")
             self.empty.place(relx=0.5, rely=0.5, anchor="center")
+            self.empty.lift()
         else:
             self.empty.place_forget()
         self.show_detail()
@@ -301,7 +355,8 @@ class LibraryPage(ctk.CTkFrame):
                 label = ("▶ " if n == active else "    ") + n
                 out[label] = ("app", n, [(k, bool(on)) for k, on in p.get("mods", [])])
             for lp in self.app.launcher_playsets():
-                label = f"Paradox launcher: {lp['name']}" + ("  (active there)" if lp["active"] else "")
+                label = f"{lp.get('source', 'Paradox launcher')}: {lp['name']}" + \
+                    ("  (active there)" if lp["active"] and "source" not in lp else "")
                 out[label] = ("launcher", lp["name"], lp["mods"])
         self._psets = out
         want = self.app.cfg.get("lib_playset", ALL_MODS)
@@ -348,7 +403,218 @@ class LibraryPage(ctk.CTkFrame):
         return r.role if r else R.UNKNOWN
 
     def selected(self):
+        if self.view == "Panels":
+            by = {m.key: m for m in self.shown}
+            return [by[k] for k in self.sel_keys if k in by]
         return [self.by_row[r] for r in self.table.tree.selection() if r in self.by_row]
+
+    # ---------------------------------------------------------------- panel view: a card per mod
+    def set_view(self, name, save=True):
+        keys = [m.key for m in self.selected()] if save else []
+        self.view = name
+        for n, b in self.view_btns.items():
+            b.configure(fg_color=TAB_ON if n == name else "transparent")
+        (self.table if name == "List" else self.panel._parent_frame).tkraise()
+        if save:
+            self.app.cfg["lib_view"] = name
+            self.app.save()
+            self.sel_keys = keys
+            self.render()
+            if name == "List":
+                rows = [r for r, m in self.by_row.items() if m.key in keys]
+                self.table.tree.selection_set(rows)
+                if rows:
+                    self.table.tree.see(rows[0])
+
+    def _card_size(self):
+        width = units(self.panel.winfo_width())
+        if width < 100:
+            width = 800
+        avail = width - GAP - 16
+        cols = max(1, int(avail // (CARD_MIN + GAP)))
+        side = int(min(CARD_MAX, (avail - GAP * cols) / cols))
+        return cols, max(CARD_MIN - 20, side)
+
+    def _card_args(self, m, in_set, on_set, worst=None):
+        gv = self.app.game_version()
+        fit = V.compatible(m.supported, gv)
+        ver = ("\u2713 " if fit else "") + (V.clean(m.supported) if m.supported else "")
+        fl = self.flags(m)
+        worst = (self.worst_issue() if worst is None else worst).get(m.key, 9)
+        if m.missing:
+            st = ("Missing", "missing")
+        elif UPD_ICON in fl:
+            st = ("Update", "update")
+        elif worst <= 1 or (WARN_ICON in fl):
+            st = ("Conflict", "warn")
+        elif m.key in on_set:
+            st = ("On", "ok")
+        elif m.key in in_set:
+            st = ("Off", "off")
+        else:
+            st = ("", "plain")
+        role = self.role(m)
+        meta = "  \u00B7  ".join(x for x in ((role.name if self.app.role_of(m.key) else ""),
+                                            modscan.human_size(m.size)) if x)
+        foot = "  \u00B7  ".join(x for x in ((f"v{m.version}" if m.version else ""), f"{len(m.files)} files")
+                                 if x)
+        return dict(version_text=ver.strip(), version_kind="fit" if fit else ("old" if fit is False else "plain"),
+                    status_text=st[0], status_kind=st[1], meta=meta, foot=foot)
+
+    def _placeholder(self, side):
+        key = ("ph", side, pick(CARD_HI))
+        ph = getattr(self, "_ph", {})
+        if key not in ph:
+            from PIL import Image, ImageDraw
+            n = px(side)
+            im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+            col = pick(CARD_HI).lstrip("#")
+            ImageDraw.Draw(im).rounded_rectangle((0, 0, n - 1, n - 1), radius=px(4) if NEON else max(10, n // 14),
+                                                 fill=tuple(int(col[i:i + 2], 16) for i in (0, 2, 4)) + (255,))
+            ph[key] = ctk_image(im, (side, side))
+            self._ph = ph
+        return ph[key]
+
+    def _render_panel(self):
+        for c in self.cards.values():
+            c["label"].destroy()
+        self.cards = {}
+        self._cols, self._side = self._card_size()
+        side = self._side
+        ph = self._placeholder(side) if CARDS.available() else None
+        for m in self.shown[:self._limit]:
+            lbl = ctk.CTkLabel(self.panel, text="" if ph else m.name, image=ph, width=side, height=side,
+                               cursor="hand2", wraplength=side - 20)
+            lbl.bind("<Button-1>", lambda e, k=m.key: self._card_click(k, e))
+            lbl.bind("<Double-1>", lambda e, mm=m: self.open_mod(mm))
+            for ev in RIGHT_CLICK:
+                lbl.bind(ev, lambda e, k=m.key: self._card_context(k, e))
+            self.cards[m.key] = {"label": lbl, "m": m, "img": None}
+        left = len(self.shown) - self._limit
+        if left > 0:
+            self.more_btn.configure(text=f"Show {min(PAGE, left)} more ({left} not shown)")
+        self._grid_cards()
+        self._draw_cards(list(self.cards))
+
+    def _grid_cards(self):
+        cols = self._cols
+        for i in range(14):
+            self.panel.grid_columnconfigure(i, weight=1 if i < cols else 0, uniform="cards" if i < cols else "")
+        for i, c in enumerate(self.cards.values()):
+            c["label"].grid(row=i // cols, column=i % cols, padx=GAP // 2, pady=GAP // 2)
+        if len(self.shown) > self._limit:
+            self.more_btn.grid(row=len(self.cards) // cols + 1, column=0, columnspan=cols, pady=(6, 12))
+        else:
+            self.more_btn.grid_remove()
+
+    def _show_more(self):
+        self._limit += PAGE
+        self._render_panel()
+
+    def _draw_cards(self, keys):
+        """Draw the cards' pictures in the background; each one shows as soon as it's ready."""
+        if not CARDS.available() or not keys:
+            return
+        self._card_token += 1
+        token, side = self._card_token, self._side
+        n = px(side)
+        ring = tuple(int(pick(ACCENT).lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+        in_set, on_set = self.shown_playset()
+        worst = self.worst_issue()
+        jobs = [(k, _CardItem(self.cards[k]["m"]), self.app.thumb(self.cards[k]["m"]),
+                 self._card_args(self.cards[k]["m"], in_set, on_set, worst), k in self.sel_keys) for k in keys
+                if k in self.cards]
+
+        def work():
+            for k, it, pic, args, sel in jobs:
+                if token != self._card_token:
+                    return
+                try:
+                    im = CARDS.render(it, pic, selected=sel, side=n, ring=ring, corner=px(4) if NEON else None,
+                                      **args)
+                except Exception:
+                    im = None
+                self.app.q.put(("call", lambda k=k, im=im, sel=sel: self._card_ready(token, k, im, side, sel)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _card_ready(self, token, key, im, side, sel):
+        c = self.cards.get(key)
+        if token != self._card_token or c is None or im is None or side != self._side:
+            return
+        if sel != (key in self.sel_keys):
+            self._redraw_card(key)
+            return
+        c["img"] = ctk_image(im, (side, side))
+        c["label"].configure(image=c["img"], text="")
+
+    def _redraw_card(self, key):
+        c = self.cards.get(key)
+        if c is None or not CARDS.available():
+            return
+        ring = tuple(int(pick(ACCENT).lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+        in_set, on_set = self.shown_playset()
+        im = CARDS.render(_CardItem(c["m"]), self.app.thumb(c["m"]), selected=key in self.sel_keys,
+                          side=px(self._side), ring=ring, corner=px(4) if NEON else None,
+                          **self._card_args(c["m"], in_set, on_set))
+        if im is not None:
+            c["img"] = ctk_image(im, (self._side, self._side))
+            c["label"].configure(image=c["img"], text="")
+
+    def _set_sel(self, keys):
+        before = set(self.sel_keys)
+        self.sel_keys = list(keys)
+        for k in before ^ set(self.sel_keys):
+            self._redraw_card(k)
+        self.show_detail()
+
+    def _card_click(self, key, e):
+        keys = list(self.cards)
+        sel = list(self.sel_keys)
+        if e.state & 0x4:                                  # Ctrl: add / remove
+            sel.remove(key) if key in sel else sel.append(key)
+        elif e.state & 0x1 and sel and sel[-1] in keys:     # Shift: a range
+            a, b = keys.index(sel[-1]), keys.index(key)
+            sel = list(dict.fromkeys(sel + keys[min(a, b):max(a, b) + 1]))
+        else:
+            sel = [key]
+        self._set_sel(sel)
+
+    def _card_context(self, key, e):
+        if key not in self.sel_keys:
+            self._set_sel([key])
+        self._menu(self.cards[key]["label"], e, self.selected())
+
+    def _scroll_to(self, key):
+        keys = list(self.cards)
+        if key not in keys:
+            return
+        rows = max(1, (len(keys) + self._cols - 1) // self._cols)
+        try:
+            self.panel._parent_canvas.yview_moveto(max(0.0, (keys.index(key) // self._cols) / rows - 0.02))
+        except Exception:
+            pass
+
+    def _schedule_layout(self):
+        if self.view != "Panels" or not self.cards:
+            return
+        if self._layout_job:
+            self.after_cancel(self._layout_job)
+        self._layout_job = self.after(120, self._relayout)
+
+    def _relayout(self):
+        self._layout_job = None
+        cols, side = self._card_size()
+        if cols == self._cols and abs(side - self._side) < 6:
+            return
+        resized = abs(side - self._side) >= 6
+        self._cols, self._side = cols, side
+        if resized:
+            ph = self._placeholder(side)
+            for c in self.cards.values():
+                c["img"] = None
+                c["label"].configure(width=side, height=side, image=ph)
+            self._draw_cards(list(self.cards))
+        self._grid_cards()
 
     # ---------------------------------------------------------------- detail pane
     def show_detail(self):
@@ -415,6 +681,7 @@ class LibraryPage(ctk.CTkFrame):
             t.p("")
         if f and f.role:
             self._role_text(t, m, f)
+        if f and f.role and m.kind != "zomboid":
             ach = dict(f.role.attrs).get("achievements")
             t.p("\u2713 Achievement-friendly: changes nothing the game checksums" if ach else
                 "Changes checksummed files: no achievements, no Ironman", "ok" if ach else "faint", "small")
@@ -422,11 +689,25 @@ class LibraryPage(ctk.CTkFrame):
         notes = []
         if m.missing:
             notes.append((f"{MISS_ICON}  The .mod file points to a folder that isn't there.", "err"))
-        if m.duplicate_of:
+        if m.duplicate_of and m.kind != "zomboid":
             notes.append((f"Same folder as \"{m.duplicate_of.name}\" (a duplicate entry, not a conflict).", "muted"))
         if m.ignored:
             notes.append(("Ignored: left out of conflict checks.", "muted"))
-        if V.compatible(m.supported, gv) is False:
+        if m.kind == "zomboid":
+            from app.games import zomboid as Z
+            why = Z.availability(m, getattr(m, "game_version", "") or gv)
+            if why:
+                notes.append((f"{VER_ICON}  The game won't load it: {why}.", "err"))
+            if getattr(m, "shadowed_by", ""):
+                notes.append((f"Another copy of mod ID \"{m.mod_id}\" is found first; this one is ignored by the game.",
+                              "err"))
+            src = {"Steam": "Steam's Workshop downloads", "Workshop": "your Workshop upload folder",
+                   "Mods": "Zomboid\\mods"}.get(m.source, m.source)
+            notes.append((f"Mod ID {m.mod_id} · from {src}" +
+                          (f" · version folder {m.version_dir_name}" if m.version_dir_name else "") +
+                          (f" · requires {', '.join(m.require)}" if m.require else "") +
+                          (f" · {len(m.maps)} map{'s' if len(m.maps) != 1 else ''}" if m.maps else ""), "muted"))
+        elif V.compatible(m.supported, gv) is False:
             notes.append((f"{VER_ICON}  Made for game {m.supported}; you play {V.clean(gv)}. It usually still loads.",
                           "info"))
         if upd.get("update"):
@@ -499,7 +780,7 @@ class LibraryPage(ctk.CTkFrame):
         manual = any(an and m.key in an.facts and an.facts[m.key].role and an.facts[m.key].role.manual for m in mods)
         keys = [m.key for m in mods]
         items = [("Automatic (worked out from the mod)", "wand", lambda: self.app.set_role(keys, None), manual), None]
-        for role in R.ROLES:
+        for role in self.roles():
             items.append((("✓ " if cur == {role.id} else "") + role.name, None,
                           lambda rid=role.id: self.app.set_role(keys, rid)))
         popup_menu(self, event, items)
@@ -534,7 +815,12 @@ class LibraryPage(ctk.CTkFrame):
         if rid not in t.selection():
             t.selection_set(rid)
             t.focus(rid)
-        mods = self.selected()
+        self._menu(t, e, self.selected())
+
+    def _menu(self, t, e, mods):
+        """The right-click menu of one or more mods (the list's rows or the panel's cards)."""
+        if not mods:
+            return
         in_set, _ = self.app.playset_keys()
         keys = [m.key for m in mods]
         if len(mods) > 1:

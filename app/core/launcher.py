@@ -50,7 +50,15 @@ GAMES = {
                              "names": ["Europa Universalis V", "Europa Universalis 5"], "exe": ["binaries/eu5.exe", "binaries/eu5"]},
     "Crusader Kings II": {"appid": "203770", "id": "ck2", "load": None,
                           "names": ["Crusader Kings II", "Crusader Kings 2"], "exe": ["CK2game.exe", "ck2"]},
+    # not a Paradox game: its own kind (app/games/zomboid.py); the key is the game's name, not a folder
+    "Project Zomboid": {"appid": "108600", "id": "pz", "load": "default.txt", "kind": "zomboid",
+                        "names": ["ProjectZomboid", "Project Zomboid"],
+                        "exe": ["ProjectZomboid64.exe", "ProjectZomboid64", "ProjectZomboid64.sh", "projectzomboid.sh"]},
 }
+
+
+def _zomboid(game):
+    return GAMES.get(game, {}).get("kind") == "zomboid"
 
 
 def game_info(game):
@@ -184,6 +192,9 @@ _MOUNTED = re.compile(r"Mounted Data: (.+)/game(?:/dlc/[^/]+)?/?\s*$")
 def installs_from_logs(game, user_dir):
     """Install folders the game itself names in its last logs ("Mounted Data: <install>/game/..."), for
     copies no Steam library, GOG key or programs list knows (other installers, moved folders)."""
+    if _zomboid(game):
+        from app.games import zomboid as Z
+        return Z.installs_from_logs(user_dir)
     out = []
     for log in (os.path.join(user_dir, "logs", "debug.log"), os.path.join(user_dir, "logs", "game.log")):
         try:
@@ -202,6 +213,11 @@ def installs_from_logs(game, user_dir):
 def looks_like_install(game, folder):
     if not folder or not os.path.isdir(folder):
         return False
+    if _zomboid(game):
+        from app.games import zomboid as Z
+        return Z.looks_like_install(folder)
+    if game_info(game).get("kind") == "generic":
+        return True
     s = read_launcher_settings(folder)
     if s and s.get("gameId") and game_info(game).get("id") and s["gameId"] != game_info(game)["id"]:
         return False
@@ -244,6 +260,12 @@ def read_launcher_settings(install):
 
 def game_exe(game, install):
     """(exe path, [arguments], version text, platform) for starting the game the way the launcher does."""
+    if _zomboid(game):
+        from app.games import zomboid as Z
+        exe = Z.exe_of(install)
+        if not exe:
+            raise LauncherError(f"couldn't find ProjectZomboid64 in {install}")
+        return exe, [], "", "steam" if "steamapps" in install.lower() else ""
     s = read_launcher_settings(install)
     exe, args = "", []
     if s.get("exePath"):
@@ -273,7 +295,13 @@ def installed_version(install):
 
 # ================================================================== the load file
 def read_load_file(game, data_dir):
-    """Mod list the game will load next: [.mod file names] in order (from dlc_load/content_load)."""
+    """Mod list the game will load next: [.mod file names] in order (from dlc_load/content_load), or
+    [mod IDs] from mods/default.txt for Project Zomboid. Games you added have none: []."""
+    if game_info(game).get("kind") == "generic":
+        return []
+    if _zomboid(game):
+        from app.games import zomboid as Z
+        return Z.read_active(Z.default_txt(data_dir))[0]
     name = game_info(game).get("load") or "dlc_load.json"
     p = os.path.join(data_dir, name)
     try:
@@ -310,6 +338,12 @@ def write_load_file(game, data_dir, mod_keys, backup_dir):
     """Make the game load exactly these .mod files, in this order. DLC settings are left untouched.
     Returns the path written."""
     info = game_info(game)
+    if _zomboid(game):                      # mods/default.txt; the map order is kept (Play sets it itself)
+        from app.games import zomboid as Z
+        path = Z.default_txt(data_dir)
+        old_maps = Z.read_active(path)[1]
+        Z.clear_loaded_txt(data_dir, backup_dir)
+        return Z.write_active(path, list(mod_keys), old_maps, backup_dir)
     name = info.get("load")
     if not name:
         raise LauncherError(f"starting {game} with a mod list isn't supported")
@@ -393,6 +427,42 @@ def proton_copy(exe):
     return not IS_WIN and exe.lower().endswith(".exe")
 
 
+JVM_PREFIXES = ("-X", "-D", "-agentlib:", "-agentpath:", "-javaagent:", "--add-opens", "--add-exports",
+                "--add-modules", "--enable-native-access", "--enable-preview", "-ea", "-da", "-server", "-verbose")
+
+
+def split_options(text):
+    """The Settings' launch options text -> list of arguments (quotes keep spaces together)."""
+    import shlex
+    text = (text or "").strip()
+    if not text:
+        return []
+    try:
+        parts = shlex.split(text, posix=not IS_WIN)
+    except ValueError:
+        parts = text.split()
+    return [p[1:-1] if len(p) > 1 and p[0] == p[-1] == '"' else p for p in parts]
+
+
+def launch_args(game, extra, options):
+    """Arguments added after the game's own: the app's switches (extra) plus your launch options.
+    Project Zomboid's ProjectZomboid64.exe passes what comes before "--" to Java and the rest to the game, so
+    Java options (-Xmx..., -agentlib:..., -javaagent:..., -D...) go first, then "--", then game options.
+    If you typed a "--" yourself, your split is kept as it is."""
+    opts = split_options(options)
+    if not _zomboid(game):
+        return list(extra) + opts
+    if "--" in opts:
+        i = opts.index("--")
+        jvm, game_opts = opts[:i], opts[i + 1:]
+    else:
+        jvm = [o for o in opts if o.startswith(JVM_PREFIXES)]
+        game_opts = [o for o in opts if not o.startswith(JVM_PREFIXES)]
+    if jvm:
+        return jvm + ["--"] + list(extra) + game_opts
+    return list(extra) + game_opts
+
+
 def start_game(exe, args, extra=(), appid=""):
     if proton_copy(exe):
         steam = shutil.which("steam") or shutil.which("flatpak") and "flatpak"
@@ -415,6 +485,38 @@ def start_game(exe, args, extra=(), appid=""):
                                 close_fds=True)
     except OSError as e:
         raise LauncherError(f"couldn't start {os.path.basename(exe)} ({e})")
+
+
+def biggest_exe(folder):
+    """The largest program at the top of a game folder (usually the game itself), or ''."""
+    best, size = "", 0
+    try:
+        for n in os.listdir(folder):
+            p = os.path.join(folder, n)
+            low = n.lower()
+            if not os.path.isfile(p) or any(w in low for w in ("unins", "setup", "crash", "redist", "launcher_",
+                                                                "vc_", "dxsetup", "report")):
+                continue
+            if (IS_WIN and low.endswith(".exe")) or (not IS_WIN and os.access(p, os.X_OK) and "." not in n):
+                s = os.path.getsize(p)
+                if s > size:
+                    best, size = p, s
+    except OSError:
+        return ""
+    return best
+
+
+def open_steam_run(appid, options=()):
+    """Ask Steam to start a game (steam://run/<app id>//<options>)."""
+    import urllib.parse
+    url = f"steam://run/{appid}//" + urllib.parse.quote(" ".join(options)) if options else f"steam://run/{appid}"
+    try:
+        if IS_WIN:
+            os.startfile(url)
+        else:
+            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        raise LauncherError(f"couldn't ask Steam to start the game ({e})")
 
 
 def start_steam():

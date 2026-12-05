@@ -630,6 +630,10 @@ class History:
 
     def refresh(self, data_dir, crashes=None):
         """Add crashes and the last session's logs that aren't known yet. Returns how many were added."""
+        from app.games import zomboid as Z
+        if Z.is_user_dir(data_dir):                        # Project Zomboid: every session log it keeps
+            from app.analysis import pz_crash
+            return pz_crash.refresh_history(self, data_dir, crashes)
         known = self.ids()
         added = 0
         crashes = crashes if crashes is not None else find_crashes(data_dir)

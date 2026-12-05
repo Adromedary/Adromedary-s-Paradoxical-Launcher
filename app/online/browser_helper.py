@@ -30,6 +30,51 @@ _JS_PAGE_CHALLENGED = """(function () {
 })()""" % json.dumps(CHALLENGE_TITLES)
 
 
+# Ad, pop-under and tracking networks the check window never contacts (the mirror sites are full of them; they
+# slow the window down, open pop-ups and can steal the page). Never listed: Cloudflare (its checks must load),
+# the mod sites themselves and the file storage the downloads come from.
+AD_HOSTS = (
+    "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
+    "google-analytics.com", "googletagmanager.com", "googletagservices.com", "adnxs.com", "adsrvr.org",
+    "amazon-adsystem.com", "criteo.com", "criteo.net", "taboola.com", "outbrain.com", "pubmatic.com",
+    "rubiconproject.com", "openx.net", "casalemedia.com", "smartadserver.com", "yieldmo.com", "media.net",
+    "popads.net", "popcash.net", "propellerads.com", "propellerclick.com", "onclickads.net", "onclckmn.com",
+    "adsterra.com", "adsterratools.com", "highperformanceformat.com", "profitablegatecpm.com",
+    "effectivegatecpm.com", "effectiveratecpm.com", "highcpmgate.com", "monetag.com", "exoclick.com",
+    "exosrv.com", "juicyads.com", "hilltopads.net", "hilltopads.com", "realsrv.com", "a-ads.com",
+    "adcash.com", "adskeeper.com", "mgid.com", "clickadu.com", "galaksion.com", "admaven.com", "ad-maven.com",
+    "richpush.co", "pushnami.com", "evadav.com", "zeropark.com", "trafficstars.com", "tsyndicate.com",
+    "bidvertiser.com", "revcontent.com", "coinzilla.com", "bitmedia.io", "an.yandex.ru", "mc.yandex.ru",
+    "yandexadexchange.net", "adfox.ru", "adriver.ru", "betweendigital.com", "buzzoola.com", "otm-r.com",
+    "hotjar.com", "scorecardresearch.com", "quantserve.com", "moatads.com", "adform.net", "teads.tv",
+    "sharethrough.com", "33across.com", "lijit.com", "sovrn.com", "inmobi.com", "vidoomy.com",
+)
+
+
+def adblock_args():
+    """Chromium switches for WebView2 that make every ad host above unreachable."""
+    rules = ", ".join(f"MAP {h} ~NOTFOUND, MAP *.{h} ~NOTFOUND" for h in AD_HOSTS)
+    return f'--host-resolver-rules="{rules}"'
+
+
+# runs after every page load in the check window: no pop-ups, no ad frames, no full-screen overlays
+_JS_TIDY = r"""(function () {
+    try { window.open = function () { return null; }; } catch (e) {}
+    var keep = /challenges\.cloudflare\.com|turnstile|recaptcha|hcaptcha/i;
+    document.querySelectorAll('iframe').forEach(function (f) {
+        var src = f.getAttribute('src') || '';
+        if (!keep.test(src) && !f.closest('.cf-turnstile, .g-recaptcha, .h-captcha')) { f.remove(); }
+    });
+    document.querySelectorAll('a[target=_blank]').forEach(function (a) { a.removeAttribute('target'); });
+    document.querySelectorAll('div, ins, aside').forEach(function (d) {
+        var st = getComputedStyle(d);
+        if ((st.position === 'fixed' || st.position === 'sticky') && parseInt(st.zIndex || '0', 10) > 1000 &&
+            !d.querySelector('form, .cf-turnstile, .g-recaptcha, .h-captcha')) { d.remove(); }
+    });
+    return true;
+})()"""
+
+
 def looks_like_challenge(status, text):
     head = text[:6000].lower()
     return (status in (403, 429, 503) and ("cf-chl" in head or "challenge-platform" in head
@@ -37,7 +82,11 @@ def looks_like_challenge(status, text):
 
 
 # ====================================================================== child process
-def _helper_main(conn, title):
+def _helper_main(conn, title, adblock=True):
+    import os
+    if adblock:                                    # must be set before WebView2 starts
+        prev = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (prev + " " + adblock_args()).strip()
     import webview
 
     def js(win, script, tries=6):
@@ -84,11 +133,16 @@ def _helper_main(conn, title):
                 return True
         return False
 
+    def tidy(win):
+        if adblock:
+            soft(win, _JS_TIDY)
+
     def navigate(win, url, verify_timeout):
         """Open url. If a full-page human check appears, show the window until it is passed."""
         win.load_url(url)
         time.sleep(0.8)
         wait_dom(win)
+        tidy(win)
         end = time.time() + 6                  # many checks finish by themselves within seconds
         while time.time() < end and soft(win, _JS_PAGE_CHALLENGED):
             time.sleep(0.5)
@@ -101,8 +155,10 @@ def _helper_main(conn, title):
                 time.sleep(1)
             if soft(win, _JS_PAGE_CHALLENGED) is not False:
                 hide(win)
+                conn.send({"event": "verify_missed", "host": host})
                 return False
             wait_dom(win)
+            tidy(win)
             hide(win)
             conn.send({"event": "verified", "host": host})
         return True
@@ -176,20 +232,28 @@ def _helper_main(conn, title):
             return {"ok": False, "error": "the download page has no download form"}
         if st["pw"]:
             return {"ok": False, "error": "the file is password protected"}
-        started, shown = time.time(), False
+        started, shown, reloaded = time.time(), False, False
         while True:
             st = json.loads(js(win, state_js))
             ready = (not st["widget"] or st["token"]) and st["secs"] <= 0
             if ready:
                 break
             waited = time.time() - started
-            if st["widget"] and not st["token"] and waited > 12 and not shown:
+            if st["widget"] and not st["token"] and waited > 14 and not reloaded:
+                # the widget usually passes by itself; when it hangs, a fresh page often passes without a click
+                reloaded = True
+                if not navigate(win, msg["url"], verify_timeout):
+                    return {"ok": False, "challenge": True, "error": "the human check was not completed"}
+                started = time.time()
+                continue
+            if st["widget"] and not st["token"] and waited > 12 and not shown and reloaded:
                 conn.send({"event": "verify_needed", "host": urllib.parse.urlsplit(msg["url"]).netloc,
                            "kind": "file"})
                 show(win)
                 shown = True
             if waited > verify_timeout + 15:
                 hide(win)
+                conn.send({"event": "verify_missed", "host": urllib.parse.urlsplit(msg["url"]).netloc})
                 return {"ok": False, "challenge": True, "error": "the download's human check was not completed"}
             time.sleep(0.5)
         if shown:
@@ -231,6 +295,14 @@ def _helper_main(conn, title):
             pass
 
     win = webview.create_window(title, "about:blank", width=560, height=700, hidden=True)
+
+    def on_closing():                              # closing it by hand just hides it: the run keeps its window
+        threading.Thread(target=hide, args=(win,), daemon=True).start()
+        return False
+    try:
+        win.events.closing += on_closing
+    except Exception:
+        pass
     webview.start(serve, win, private_mode=False)
 
 
@@ -238,11 +310,15 @@ def _helper_main(conn, title):
 class BrowserBridge:
     """Thread-safe handle to the helper window. One request at a time."""
 
-    def __init__(self, on_event=None, title="Site check"):
+    RECYCLE_AFTER = 25        # operations before the window is replaced by a fresh one (keeps memory down)
+
+    def __init__(self, on_event=None, title="Site check", adblock=True):
         self.on_event = on_event or (lambda e: None)
         self.title = title
+        self.adblock = adblock
         self.proc = self.conn = None
         self.lock = threading.Lock()
+        self.ops = 0
 
     @staticmethod
     def available():
@@ -250,16 +326,30 @@ class BrowserBridge:
         return importlib.util.find_spec("webview") is not None
 
     def _ensure(self):
+        if self.proc and self.proc.is_alive() and self.ops >= self.RECYCLE_AFTER:
+            self._quit()
         if self.proc and self.proc.is_alive():
             return
         ctx = multiprocessing.get_context("spawn")
         self.conn, child = ctx.Pipe()
-        self.proc = ctx.Process(target=_helper_main, args=(child, self.title), daemon=True)
+        self.proc = ctx.Process(target=_helper_main, args=(child, self.title, self.adblock), daemon=True)
         self.proc.start()
+        self.ops = 0
+
+    def _quit(self):
+        try:
+            if self.conn:
+                self.conn.send({"op": "quit"})
+        except Exception:
+            pass
+        if self.proc:
+            self.proc.join(3)
+        self._kill()
 
     def _call(self, msg, timeout, stop):
         with self.lock:
             self._ensure()
+            self.ops += 1
             self.conn.send(msg)
             end = time.time() + timeout
             while time.time() < end:
@@ -267,8 +357,8 @@ class BrowserBridge:
                     self._kill()
                     raise InterruptedError("stopped")
                 if not self.proc.is_alive():
-                    self.proc = None
-                    raise RuntimeError("the check window was closed")
+                    self.proc = self.conn = None       # the next request opens a fresh window
+                    raise RuntimeError("the check window closed unexpectedly")
                 if self.conn.poll(0.5):
                     reply = self.conn.recv()
                     if "event" in reply:
@@ -297,11 +387,4 @@ class BrowserBridge:
 
     def close(self):
         with self.lock:
-            try:
-                if self.conn:
-                    self.conn.send({"op": "quit"})
-            except Exception:
-                pass
-            if self.proc:
-                self.proc.join(3)
-            self._kill()
+            self._quit()

@@ -32,6 +32,20 @@ def remove_old_copies(mod_dir, new_id, olds):
     A folder is only deleted if it is inside the mod folder, isn't the new one, and no remaining
     .mod entry still points at it (so Steam's own Workshop folders are never touched)."""
     from app.core import modscan
+    from app.games import zomboid as Z, generic as G
+    if Z.is_mods_dir(mod_dir) or G.is_mods_dir(mod_dir):
+        # Project Zomboid: the new copy is already in place (same folder names, replaced on install); only old
+        # folders in Zomboid\mods that the new download didn't bring back are removed
+        fresh = {os.path.normcase(os.path.join(mod_dir, n)) for n in Z.installed_items(mod_dir).get(new_id, [])}
+        removed = []
+        for old in olds:
+            folder = old.get("folder") or ""
+            key = os.path.normcase(os.path.normpath(folder)) if folder else ""
+            if key and key not in fresh and os.path.isdir(folder) and modscan._inside(folder, mod_dir) and \
+                    key != os.path.normcase(os.path.normpath(mod_dir)):
+                shutil.rmtree(folder)
+                removed.append(os.path.basename(folder))
+        return removed
     new_mod = os.path.normcase(os.path.join(mod_dir, new_id + ".mod"))
     new_dir = os.path.normcase(os.path.join(mod_dir, new_id))
     removed = []
@@ -78,6 +92,7 @@ class Item:
         self.mode = "install"    # "install" into the mod folder, or "save" into the downloads folder
         self.final = ""          # destination for "save" mode
         self.tried = []          # [(source name, reason)]
+        self.check_failed = ""   # key of the source whose human check this mod missed (tried again at the end)
 
     @property
     def url(self):
@@ -86,7 +101,8 @@ class Item:
     def tried_names(self):
         return {n for n, _ in self.tried}
 
-    FIELDS = ("id", "title", "app_id", "game", "updated", "is_collection", "parent", "state", "mode", "final", "tried")
+    FIELDS = ("id", "title", "app_id", "game", "updated", "is_collection", "parent", "state", "mode", "final", "tried",
+              "check_failed")
 
     def to_dict(self):
         return {k: getattr(self, k) for k in self.FIELDS}
@@ -251,6 +267,7 @@ class Engine:
                     self._run_parallel(src, here, total)
                 self._save_queue()
                 self.emit("progress", self._count_done(), total)
+            self._second_chance(chain, todo, total)
             for it in self.items:
                 if it.state == "Done":
                     name = it.hit.source if it.hit else "an earlier session"
@@ -353,6 +370,22 @@ class Engine:
                     self.emit("log", f"{src.name}: unexpected {type(e).__name__}: {e}")
                 self.emit("progress", self._count_done(), total)
 
+    def _second_chance(self, chain, todo, total):
+        """Mods that only failed because a site's human check wasn't done in time get one more try on that
+        site at the end of the run (by then the site has rested, and you may be back at the computer)."""
+        for src in chain:
+            again = [it for it in todo if it.check_failed == src.key and it.state not in ("Done", "Interrupted")]
+            if not again or self.stop.is_set() or getattr(src, "blocked", None):
+                continue
+            self.emit("log", f"--- {src.name}: trying again {len(again)} mod(s) whose human check wasn't done ---")
+            for it in again:
+                it.check_failed = ""
+                it.tried = [t for t in it.tried if t[0] != src.name]
+                self.emit("status", it.id, "Queued", f"{src.name}: trying again", None)
+            self._run_parallel(src, again, total)
+            self._save_queue()
+            self.emit("progress", self._count_done(), total)
+
     # ---------------------------------------------------------------- steps
     def _resolve(self, ids):
         """Expand collections (recursively, cycle-safe) and look every mod up on Steam's public API."""
@@ -453,6 +486,11 @@ class Engine:
             self.emit("status", it.id, "Interrupted", f"{src.name}: {e}", None)
             self.emit("log", f"  ..  {it.title}: {src.name}: {e}")
             self._save_queue()
+            return
+        except N.ChallengeError as e:
+            if not e.final and not it.check_failed:
+                it.check_failed = src.key
+            self._fail(it, src, str(e))
             return
         except N.SourceError as e:
             self._fail(it, src, str(e))

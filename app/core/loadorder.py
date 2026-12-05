@@ -124,6 +124,16 @@ def build_edges(an, keys, rules=(), older_first=False):
                 add(f, o, w, why, "placement", f)
             elif mode in ("@late", "@last") and ro < rank[mode]:
                 add(o, f, w, why, "placement", f)
+    if getattr(an, "engine", "") == "generic":         # a game you added: shared files only
+        from app.analysis import generic
+        generic.build_edges(an, on, add, {"clash_cap": W_CLASH_CAP})
+        return E
+    if getattr(an, "engine", "") == "zomboid":         # Project Zomboid: its own evidence (analysis/pz.py)
+        from app.analysis import pz
+        pz.build_edges(an, on, add, {"hard": W_HARD, "builds": W_BUILDS_CAP, "compatch": W_COMPATCH,
+                                     "hint": W_HINT, "merge": W_MERGE, "merge_cap": W_MERGE_CAP,
+                                     "clash_cap": W_CLASH_CAP, "tier": W_TIER})
+        return E
     for f in on:
         for dep in f.mod.dependencies:
             t = by_name.get(A.clean_title(dep).lower()) or next(

@@ -18,7 +18,7 @@ import customtkinter as ctk
 from app import ROOT
 from app.gui import glyphs
 
-APP_NAME, APP_VERSION, AUTHOR = "Adromedary's Paradoxical Launcher", "2.2", "Adromedary"
+APP_NAME, APP_VERSION, AUTHOR = "Adromedary's Paradoxical Launcher", "3.0", "Adromedary"
 APP_SHORT = "Paradoxical Launcher"
 IS_WIN = sys.platform.startswith("win")
 # where a game's own folder is, in words for the player
@@ -62,7 +62,7 @@ FONT = "Segoe UI" if sys.platform.startswith("win") else "DejaVu Sans"
 MONO = "Consolas" if sys.platform.startswith("win") else "DejaVu Sans Mono"
 WARN_ICON, VER_ICON, UPD_ICON, MISS_ICON = "⚠", "○", "↻", "✗"
 WHITE = ("#ffffff", "#ffffff")
-PALETTES = ["Classic", "Colorful"]
+PALETTES = ["Classic", "Colorful", "Neon"]
 
 
 def _saved_palette():
@@ -82,6 +82,13 @@ def _saved_palette():
 
 PALETTE = _saved_palette()
 COLORFUL = PALETTE == "Colorful"
+NEON = PALETTE == "Neon"
+ON_PLAY = WHITE                               # text and icons on the Play button
+ACCENT_FILL, ACCENT_FILL_HI = ACCENT, ACCENT_HI   # solid fills that carry white text (selected, counters)
+# the top bar's tools, solid like Play: (fill, hover, text)
+TOOL_BTN = {"scan": (("#0b8a80", "#139e92"), ("#0a7a71", "#1bb5a7"), WHITE),
+            "updates": (ACCENT, ACCENT_HI, WHITE),
+            "check": (("#e8b10c", "#f5c518"), ("#f5c518", "#ffd43b"), ("#241a00", "#241a00"))}
 # every main tab has its own colour family in the Colorful palette: (strong, soft)
 TAB_COLORS = {
     "Browse": (("#2458c9", "#6ea2ff"), ("#e1e9fb", "#172440")),
@@ -111,6 +118,100 @@ if COLORFUL:
     SEL = ("#e6d2f4", "#3b2a5a")
     ROW_ALT = ("#faf2e4", "#221a2d")
     TAB_ON, TAB_ON_HI = ("#e6d2f4", "#3b2a5a"), ("#dcc3f0", "#47326b")
+
+
+if NEON:
+    # a night city: near-black violet, glowing cyan and magenta lines, sharp corners, a condensed typeface.
+    # Always dark: both halves of every colour are the same, and the app forces the dark mode.
+    def _n(c):
+        return (c, c)
+    BG, CARD = _n("#07060f"), _n("#0f0c1e")
+    CARD_HI, BORDER = _n("#171330"), _n("#2e2463")
+    SURFACE = _n("#0a0817")
+    SHADOW = _n("#ff2fb4")                    # the line under the bars glows
+    ACCENT, ACCENT_HI = _n("#19e3ff"), _n("#8af3ff")
+    TEXT, MUTED = _n("#eaf2ff"), _n("#9a98cf")
+    FAINT = _n("#5d5a92")
+    OK, TEAL = _n("#2dff9b"), _n("#2ef2d6")
+    WARN, ERR = _n("#ffb22e"), _n("#ff3d81")
+    INFO, CRIT = _n("#b58cff"), _n("#ff2e5f")
+    ACCENT_SOFT, OK_SOFT = _n("#082a3a"), _n("#082a1d")
+    WARN_SOFT, ERR_SOFT = _n("#2c1f0a"), _n("#32091f")
+    INFO_SOFT, TEAL_SOFT = _n("#1d1440"), _n("#072a2a")
+    MUTED_SOFT = _n("#1a1636")
+    SEV_COLOR = {"critical": CRIT, "high": WARN, "medium": _n("#ffe44d"), "low": MUTED, "info": TEAL}
+    SEV_SOFT = {"critical": ERR_SOFT, "high": WARN_SOFT, "medium": _n("#2a260a"), "low": MUTED_SOFT,
+                "info": TEAL_SOFT}
+    BANNER, DANGER_HOVER = WARN_SOFT, _n("#4a0f2c")
+    SEL = _n("#3a0f4f")
+    ROW_ALT = _n("#0c0a19")
+    PLAY, PLAY_HI = _n("#19f58f"), _n("#7dffc0")
+    ON_PLAY = _n("#03140b")
+    ACCENT_FILL, ACCENT_FILL_HI = _n("#c4168a"), _n("#ff2fb4")
+    TOOL_BTN = {"scan": (_n("#2ef2d6"), _n("#8dfbea"), ON_PLAY), "updates": (_n("#c08cff"), _n("#dcc0ff"), _n("#12052a")),
+                "check": (_n("#ffe44d"), _n("#fff08f"), _n("#1f1a00"))}
+    TAB_ON, TAB_ON_HI = _n("#2a0f3f"), _n("#3a1456")
+    # every tab glows in its own colour: (line, the dark pocket behind it)
+    TAB_COLORS = {
+        "Browse": (_n("#19e3ff"), _n("#06202c")),
+        "Catch": (_n("#2ef2d6"), _n("#062424")),
+        "Library": (_n("#c08cff"), _n("#1a0f33")),
+        "Playsets": (_n("#2dff9b"), _n("#06241a")),
+        "DLC": (_n("#ffe44d"), _n("#242008")),
+        "Conflicts": (_n("#ffb22e"), _n("#2a1b07")),
+        "Crashes": (_n("#ff3d81"), _n("#2e0a1c")),
+    }
+    FONT = "Bahnschrift" if IS_WIN else FONT
+    THEMES = ["Dark"]
+
+
+def brand(text):
+    """The app's name as the header shows it (Neon writes it in capitals)."""
+    return text.upper() if NEON else text
+
+
+def tab_colors(name):
+    """(strong, soft) colours of a main tab: its own family in the Colorful and Neon palettes."""
+    return TAB_COLORS.get(name, (ACCENT, ACCENT_SOFT)) if (COLORFUL or NEON) else (ACCENT, ACCENT_SOFT)
+
+
+def _neon_corners():
+    """Neon: sharp, cut corners everywhere (rounded pills and dots stay round). Done once, before any
+    widget exists, by trimming every corner radius customtkinter is given or would use."""
+    if not NEON:
+        return
+    theme = ctk.ThemeManager.theme
+    for name, v in list(theme.items()):
+        if isinstance(v, dict) and "corner_radius" in v and name not in ("CTkSwitch", "CTkRadioButton",
+                                                                        "CTkSlider"):
+            v["corner_radius"] = min(v["corner_radius"], 3)
+    try:
+        theme["CTkCheckBox"]["checkmark_color"] = list(ON_PLAY)
+    except Exception:
+        pass
+
+    def trim(cls, default_h):
+        init = cls.__init__
+        if getattr(init, "_pmc_neon", False):
+            return
+
+        def __init__(self, *a, **kw):
+            r = kw.get("corner_radius")
+            if isinstance(r, (int, float)) and r > 3:
+                h, w = kw.get("height", default_h), kw.get("width", 10 ** 6)
+                if r * 2 < min(h, w) - 2:           # a pill or a dot keeps its round ends
+                    kw["corner_radius"] = 3
+            init(self, *a, **kw)
+        __init__._pmc_neon = True
+        cls.__init__ = __init__
+    for cls, h in ((ctk.CTkFrame, 200), (ctk.CTkButton, 28), (ctk.CTkEntry, 28), (ctk.CTkOptionMenu, 28),
+                   (ctk.CTkComboBox, 28), (ctk.CTkLabel, 28), (ctk.CTkScrollableFrame, 200),
+                   (ctk.CTkTextbox, 200), (ctk.CTkProgressBar, 8), (ctk.CTkSegmentedButton, 28),
+                   (ctk.CTkCheckBox, 24)):
+        trim(cls, h)
+
+
+_neon_corners()
 
 
 # ------------------------------------------------------------------ a guard for customtkinter's scrollbar
@@ -216,10 +317,11 @@ def fit_geometry(win, w, h, parent=None):
     win.geometry(f"{w}x{h}+{int(max(0, x))}+{int(max(0, y))}")
 
 
-def work_area(win):
+def work_area(win, whole=False):
     """(x, y, width, height) of the usable part (without the taskbar) of the monitor the mouse is on, in the
-    pixels Tk places windows in. Windows: asks the system per monitor (an ultrawide, or a second screen,
-    gets its own middle); elsewhere: the screen Tk reports."""
+    pixels Tk places windows in; whole=True: the entire monitor, taskbar included (its true middle).
+    Windows: asks the system per monitor (an ultrawide, or a second screen, gets its own middle);
+    elsewhere: the screen Tk reports."""
     sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
     if IS_WIN:
         try:
@@ -238,7 +340,7 @@ def work_area(win):
             if mon and u32.GetMonitorInfoW(mon, ctypes.byref(mi)):
                 # the system's numbers and Tk's agree when the app is DPI-aware; if not, scale them over
                 k = sw / max(1, u32.GetSystemMetrics(0))
-                r = mi.rcWork
+                r = mi.rcMonitor if whole else mi.rcWork
                 return (round(r.left * k), round(r.top * k), round((r.right - r.left) * k),
                         round((r.bottom - r.top) * k))
         except Exception:
@@ -358,17 +460,21 @@ def button(parent, text, command, primary=False, danger=False, width=None, heigh
     if width:
         opts["width"] = width
     if icon_name:
-        img = icon(icon_name, icon_size, WHITE if primary else (ERR if danger else TEXT))
+        img = icon(icon_name, icon_size, (ACCENT if NEON else WHITE) if primary else (ERR if danger else TEXT))
         if img is not None:
             opts.update(image=img, compound="left")
             if not text:
                 opts.setdefault("width", height)
-    if primary:
+    if primary and NEON:                    # Neon: a glowing outline instead of a solid fill
+        opts.update(fg_color=ACCENT_SOFT, hover_color=("#0d3f52", "#0d3f52"), text_color=ACCENT, border_width=1,
+                    border_color=ACCENT, text_color_disabled=FAINT)
+    elif primary:
         opts.update(fg_color=ACCENT, hover_color=ACCENT_HI, text_color="white", border_width=0,
                     text_color_disabled=("#c9d8f7", "#7d9bd2"))
     else:
         opts.update(fg_color=CARD, hover_color=DANGER_HOVER if danger else CARD_HI,
-                    text_color=ERR if danger else TEXT, border_width=1, border_color=BORDER, text_color_disabled=FAINT)
+                    text_color=ERR if danger else TEXT, border_width=1, border_color=ERR if (danger and NEON) else
+                    BORDER, text_color_disabled=FAINT)
     opts.update(kw)
     b = ctk.CTkButton(parent, **opts)
     if tip:
@@ -378,14 +484,18 @@ def button(parent, text, command, primary=False, danger=False, width=None, heigh
 
 def style_button(b, kind="normal", icon_name=None, icon_size=15):
     """Restyle an existing button (pools of buttons are reused instead of rebuilt)."""
-    if kind == "primary":
+    if kind == "primary" and NEON:
+        b.configure(fg_color=ACCENT_SOFT, hover_color=("#0d3f52", "#0d3f52"), text_color=ACCENT, border_width=1,
+                    border_color=ACCENT, font=font(12, "bold"))
+    elif kind == "primary":
         b.configure(fg_color=ACCENT, hover_color=ACCENT_HI, text_color="white", border_width=0,
                     font=font(12, "bold"))
     else:
         b.configure(fg_color=CARD, hover_color=DANGER_HOVER if kind == "danger" else CARD_HI,
                     text_color=ERR if kind == "danger" else TEXT, border_width=1, border_color=BORDER,
                     font=font(12))
-    img = icon(icon_name, icon_size, WHITE if kind == "primary" else (ERR if kind == "danger" else TEXT)) \
+    img = icon(icon_name, icon_size, (ACCENT if NEON else WHITE) if kind == "primary" else
+               (ERR if kind == "danger" else TEXT)) \
         if icon_name else None
     b.configure(image=img)
 
@@ -710,61 +820,246 @@ class CopyableText(ctk.CTkTextbox):
         return "break"
 
 
-# ------------------------------------------------------------------ one-line notification strip
-BANNER_KINDS = {  # kind -> (text colour, background, icon)
+# ------------------------------------------------------------------ pop-up notifications
+BANNER_KINDS = {  # tone -> (accent colour, soft tint, icon)
     "ok": (OK, OK_SOFT, "check"), "info": (ACCENT, ACCENT_SOFT, "info"), "warn": (WARN, WARN_SOFT, "alert"),
     "error": (ERR, ERR_SOFT, "alert"), "muted": (MUTED, MUTED_SOFT, "info"),
 }
 COLOR_KIND = {}
+STICKY_KINDS = {"error", "crash", "resume", "check", "play", "storage", "report"}   # stay until handled
 
 
-class Banner(ctk.CTkFrame):
-    """Message strip under the tabs: tinted by its kind (done / info / warning / error), with an icon
-    and up to two action buttons."""
+class _Note(ctk.CTkFrame):
+    """One pop-up card: a tinted edge, an icon, the message, up to three buttons and a close x."""
 
-    def __init__(self, parent):
-        super().__init__(parent, fg_color=WARN_SOFT, corner_radius=10, height=40, border_width=1,
-                         border_color=WARN_SOFT)
-        self.grid_columnconfigure(1, weight=1)
+    def __init__(self, stack, kind):
+        super().__init__(stack.root, fg_color=CARD, corner_radius=10, border_width=1, border_color=BORDER)
+        self.stack, self.kind = stack, kind
+        self.left = 0.0                  # seconds before a transient card hides (0: stays)
+        self.total = 0.0
+        self.hover = False
+        self.grid_columnconfigure(2, weight=1, minsize=240)
+        self.edge = ctk.CTkFrame(self, width=4, height=20, corner_radius=2, fg_color=ACCENT)
+        self.edge.grid(row=0, column=0, rowspan=3, sticky="ns", padx=(7, 0), pady=9)
         self.ic = ctk.CTkLabel(self, text="", width=22)
-        self.ic.grid(row=0, column=0, padx=(12, 2), pady=6)
-        self.label = ctk.CTkLabel(self, text="", text_color=WARN, font=font(12, "bold"), anchor="w",
-                                  justify="left", wraplength=900)
-        self.label.grid(row=0, column=1, sticky="ew", padx=(4, 8), pady=7)
+        self.ic.grid(row=0, column=1, sticky="n", padx=(8, 2), pady=(10, 0))
+        self.label = ctk.CTkLabel(self, text="", text_color=TEXT, font=font(12), anchor="w", justify="left",
+                                  wraplength=320)
+        self.label.grid(row=0, column=2, sticky="ew", padx=(4, 4), pady=(10, 8))
+        self.x = ctk.CTkButton(self, text="", width=24, height=24, corner_radius=7, fg_color="transparent",
+                               hover_color=CARD_HI, image=icon("close", 13, MUTED), command=self.close)
+        self.x.grid(row=0, column=3, sticky="ne", padx=(0, 6), pady=(7, 0))
         self.btns = ctk.CTkFrame(self, fg_color="transparent", width=1, height=1)
-        self.btns.grid(row=0, column=2, padx=(0, 8))
-        self.kind = None
-        self._ww = 0
-        parent.bind("<Configure>", self._wrap, add="+")         # by the window's width, not its own
+        self.bar = ctk.CTkProgressBar(self, height=3, corner_radius=2, fg_color=CARD, progress_color=ACCENT)
+        for w in (self, self.label, self.ic, self.edge):
+            w.bind("<Enter>", self._enter, add="+")
+            w.bind("<Leave>", self._leave, add="+")
 
-    def _wrap(self, e):
-        if e.widget is not self.master:
-            return
-        w = int(max(200, units(e.width) - 300))
-        if abs(w - self._ww) > 8:
-            self._ww = w
-            self.label.configure(wraplength=w)
-
-    def show(self, text, actions=(), kind=None, color=None, tone=None):
-        """tone: ok / info / warn / error / muted (or derived from the older `color` argument)."""
+    def fill(self, text, actions, tone, timeout):
+        fg, soft, ic = BANNER_KINDS.get(tone, BANNER_KINDS["warn"])
+        self.edge.configure(fg_color=fg)
+        self.ic.configure(image=icon(ic, 17, fg))
+        self.label.configure(text=text)
         for w in self.btns.winfo_children():
             w.destroy()
-        self.kind = kind
+        if actions:
+            for i, (label, cmd) in enumerate(actions):
+                button(self.btns, label, lambda c=cmd: self._act(c), primary=i == 0, height=26,
+                       width=max(64, 8 * len(label) + 22)).pack(
+                    side="left", padx=(0, 6))
+            self.btns.grid(row=1, column=2, columnspan=2, sticky="w", padx=(4, 8), pady=(0, 10))
+        else:
+            self.btns.grid_remove()
+        self.total = self.left = float(timeout or 0)
+        if self.total:
+            self.bar.configure(progress_color=fg)
+            self.bar.set(1.0)
+            self.bar.grid(row=2, column=1, columnspan=3, sticky="ew", padx=(10, 12), pady=(0, 7))
+        else:
+            self.bar.grid_remove()
+
+    def _act(self, cmd):
+        self.close()
+        cmd()
+
+    def _enter(self, e=None):
+        self.hover = True
+
+    def _leave(self, e=None):
+        try:
+            x, y = self.winfo_pointerxy()
+            w = self.winfo_containing(x, y)
+        except Exception:
+            w = None
+        while w is not None and w is not self:
+            w = getattr(w, "master", None)
+        self.hover = w is self
+
+    def tick(self, dt):
+        """Counts down a transient card; True when it should go."""
+        if not self.total or self.hover:
+            return False
+        self.left -= dt
+        try:
+            self.bar.set(max(0.0, self.left / self.total))
+        except Exception:
+            pass
+        return self.left <= 0
+
+    def close(self):
+        self.stack._remove(self)
+
+
+class Notifier:
+    """Pop-up notifications in the window's bottom-left corner, above the status bar. They float over the
+    pages (place), so nothing in the layout moves. Short messages hide by themselves (paused while the
+    mouse is on them); the ones that need an answer stay until handled. One card per kind: a new message
+    of the same kind replaces it. Keeps the old Banner calls: show(), hide(kind), .kind."""
+
+    WIDTH = 400                          # design units
+    GAP, MARGIN, BOTTOM = 10, 18, 40     # BOTTOM: room for the status bar
+    MAX = 3
+    TICK = 0.1
+
+    def __init__(self, root):
+        self.root = root
+        self.notes = []                  # oldest first; drawn bottom-up, newest at the bottom
+        self._ticking = False
+        root.bind("<Configure>", self._root_moved, add="+")
+
+    # old Banner API ----------------------------------------------------------------------------
+    @property
+    def kind(self):
+        """The kind of a card that waits for an answer, or None (callers check it before adding more)."""
+        for n in reversed(self.notes):
+            if n.kind in STICKY_KINDS or not n.total:
+                return n.kind
+        return None
+
+    def grid(self, *a, **k):            # it used to be a strip in the layout
+        pass
+
+    def show(self, text, actions=(), kind=None, color=None, tone=None, timeout=None):
         if tone is None:
             tone = {OK: "ok", ACCENT: "info", ERR: "error", CRIT: "error", MUTED: "muted"}.get(
                 tuple(color) if isinstance(color, list) else color, "warn")
-        fg, bg, ic = BANNER_KINDS.get(tone, BANNER_KINDS["warn"])
-        self.configure(fg_color=bg, border_color=bg)
-        self.ic.configure(image=icon(ic, 17, fg))
-        self.label.configure(text=text, text_color=fg)
-        for label, cmd in actions:
-            button(self.btns, label, cmd, primary=not self.btns.winfo_children(), height=26).pack(side="left", padx=3)
-        self.grid()
+        kind = kind or "note"
+        if timeout is None:
+            timeout = 0 if kind in STICKY_KINDS else 6.5
+        note = next((n for n in self.notes if n.kind == kind), None)
+        if note is None:
+            note = _Note(self, kind)
+            self.notes.append(note)
+            fresh = True
+        else:                           # same kind: replace its content, bring it to the front
+            self.notes.remove(note)
+            self.notes.append(note)
+            fresh = False
+        note.fill(text, list(actions or ()), tone, timeout)
+        while len(self.notes) > self.MAX:
+            old = next((n for n in self.notes if n.total), self.notes[0])
+            self._remove(old, relayout=False)
+        self._layout(slide=note if fresh else None)
+        self._start()
+        return note
 
     def hide(self, kind=None):
-        if kind is None or kind == self.kind:
-            self.grid_remove()
-            self.kind = None
+        for n in list(self.notes):
+            if kind is None or n.kind == kind:
+                self._remove(n, relayout=False)
+        self._layout()
+
+    # layout --------------------------------------------------------------------------------------
+    def _remove(self, note, relayout=True):
+        if note in self.notes:
+            self.notes.remove(note)
+            try:
+                note.place_forget()
+                note.destroy()
+            except Exception:
+                pass
+        if relayout:
+            self._layout()
+
+    def _root_moved(self, e):
+        if e.widget is self.root and self.notes:
+            self._layout()
+
+    def _width(self):
+        try:
+            avail = units(self.root.winfo_width()) - 2 * self.MARGIN
+        except Exception:
+            avail = self.WIDTH
+        return max(240, min(self.WIDTH, avail))
+
+    def _layout(self, slide=None):
+        if not self.notes:
+            return
+        w = self._width()
+        try:
+            self.root.update_idletasks()
+            H = self.root.winfo_height()
+        except Exception:
+            return
+        y = H - px(self.BOTTOM)
+        for n in self.notes:                     # one width for every card
+            n.label.configure(wraplength=max(160, w - 96))
+            n.grid_columnconfigure(2, weight=1, minsize=px(max(160, w - 96)))
+        try:
+            self.root.update_idletasks()
+        except Exception:
+            return
+        for n in reversed(self.notes):
+            h = n.winfo_reqheight()
+            y -= h
+            n.target_y = y
+            if n is slide:
+                n.sliding = True
+                self._slide(n)
+            elif not getattr(n, "sliding", False):
+                n.place(x=self.MARGIN, y=units(y))     # CTk scales place() coordinates itself
+            n.lift()
+            y -= px(self.GAP)
+
+    def _slide(self, note, step=0, steps=7):
+        """Slides a new card in from the left edge (towards its current place in the stack)."""
+        x0, x1 = -self.WIDTH, self.MARGIN
+        f = 1 - (1 - (step + 1) / steps) ** 3
+        try:
+            note.place(x=x0 + (x1 - x0) * f, y=units(note.target_y))
+            note.lift()
+        except Exception:
+            return
+        if step + 1 < steps:
+            self.root.after(16, lambda: self._slide(note, step + 1, steps) if note in self.notes else None)
+        else:
+            note.sliding = False
+
+    def _start(self):
+        if not self._ticking:
+            self._ticking = True
+            self.root.after(int(self.TICK * 1000), self._tick)
+
+    def _tick(self):
+        gone = [n for n in self.notes if n.tick(self.TICK)]
+        for n in gone:
+            self._remove(n, relayout=False)
+        if gone:
+            self._layout()
+        if any(n.total for n in self.notes):
+            self.root.after(int(self.TICK * 1000), self._tick)
+        else:
+            self._ticking = False
+
+    def lift(self):
+        for n in self.notes:
+            try:
+                n.lift()
+            except Exception:
+                pass
+
+
+Banner = Notifier                       # the old name
 
 
 # ------------------------------------------------------------------ pictures
@@ -841,7 +1136,7 @@ class TabBar(ctk.CTkFrame):
             ic.grid(row=0, column=0, padx=(12, 6), pady=(7, 5))
             lbl = ctk.CTkLabel(f, text=name, text_color=MUTED, font=font(13, "bold"))
             lbl.grid(row=0, column=1, pady=(7, 5))
-            badge = ctk.CTkLabel(f, text="", height=19, corner_radius=9, fg_color=ACCENT, text_color="white",
+            badge = ctk.CTkLabel(f, text="", height=19, corner_radius=9, fg_color=ACCENT_FILL, text_color="white",
                                  font=font(10, "bold"), width=22, padx=5)
             badge.grid(row=0, column=2, padx=(6, 0), pady=(7, 5))
             badge.grid_remove()
@@ -864,7 +1159,7 @@ class TabBar(ctk.CTkFrame):
 
     def colors(self, name):
         """(strong, soft) colours of a tab: its own family in the Colorful palette, the accent otherwise."""
-        return TAB_COLORS.get(name, (ACCENT, ACCENT_SOFT)) if COLORFUL else (ACCENT, ACCENT_SOFT)
+        return tab_colors(name)
 
     def set(self, name):
         self.current = name
@@ -873,8 +1168,17 @@ class TabBar(ctk.CTkFrame):
             strong, soft = self.colors(n)
             t["frame"].configure(fg_color=soft if sel else "transparent")
             t["label"].configure(text_color=strong if sel else MUTED)
-            t["icon"].configure(image=icon(self.icons_for.get(n, "info"), 17, strong if (sel or COLORFUL) else MUTED))
+            t["icon"].configure(image=icon(self.icons_for.get(n, "info"), 17,
+                                           strong if (sel or COLORFUL or NEON) else MUTED))
             t["bar"].configure(fg_color=strong if sel else "transparent")
+
+    def set_visible(self, name, on):
+        """Shows or hides a tab (the DLC tab only exists for Paradox games)."""
+        f = self.tabs[name]["frame"]
+        if on:
+            f.grid()
+        else:
+            f.grid_remove()
 
     def set_badge(self, name, text, color=None):
         """Small counter inside a tab ('' hides it)."""
@@ -882,14 +1186,15 @@ class TabBar(ctk.CTkFrame):
         if not text:
             b.grid_remove()
             return
-        b.configure(text=str(text), fg_color=color or ACCENT)
+        b.configure(text=str(text), fg_color=ACCENT_FILL if NEON else (color or ACCENT))
         b.grid()
 
 
 class Ribbon(ctk.CTkLabel):
     """Colorful palette: a textured band under the app bar in the current tab's colour (a heraldic lattice
-    over a gradient). Redrawn when the window is resized or the tab changes."""
-    HEIGHT = 7
+    over a gradient). Neon: a glowing tube of light, the tab's colour in the middle fading to magenta and
+    cyan at the ends. Redrawn when the window is resized or the tab changes."""
+    HEIGHT = 6 if NEON else 7
 
     def __init__(self, parent):
         super().__init__(parent, text="", height=self.HEIGHT, fg_color=SURFACE, corner_radius=0)
@@ -929,13 +1234,44 @@ class Ribbon(ctk.CTkLabel):
         ImageDraw.Draw(img).line([(0, h - 1), (w, h - 1)], fill=(0, 0, 0, 40))
         return img
 
+    @staticmethod
+    def neon(w, h, strong):
+        """A lit tube: a bright core line with a soft halo, its colour sliding magenta -> tab -> cyan."""
+        from PIL import Image, ImageDraw, ImageFilter
+
+        def rgb(c):
+            return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+        bg, mid = rgb(pick(SURFACE)), rgb(strong)
+        ends = ((255, 47, 180), (25, 227, 255))
+        line = Image.new("RGB", (w, 1))
+        for x in range(w):
+            t = x / max(1, w - 1)
+            a, b, u = (ends[0], mid, t * 2) if t < 0.5 else (mid, ends[1], t * 2 - 1)
+            line.putpixel((x, 0), tuple(int(a[i] + (b[i] - a[i]) * u) for i in range(3)))
+        col = line.resize((w, h))
+        core = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(core).rectangle((0, h // 2 - max(1, h // 6), w, h // 2 + max(0, h // 6)), fill=255)
+        halo = core.filter(ImageFilter.GaussianBlur(max(1, h / 3)))
+        img = Image.new("RGB", (w, h), bg)
+        img = Image.composite(col, img, halo.point(lambda v: min(255, v * 2)))
+        white = Image.new("RGB", (w, h), (255, 255, 255))
+        return Image.composite(Image.blend(col, white, 0.45), img, core).convert("RGBA")
+
     def draw(self):
         self._job = None
-        if not COLORFUL or not self.tab or not glyphs.available():
+        if not (COLORFUL or NEON) or not self.tab or not glyphs.available():
             return
         w = max(10, self.winfo_width())
         h = max(4, px(self.HEIGHT))
         strong, soft = TAB_COLORS.get(self.tab, (ACCENT, ACCENT_SOFT))
+        if NEON:
+            try:
+                img = self.neon(w, h, strong[1])
+                self._img = ctk.CTkImage(light_image=img, dark_image=img, size=(units(w), self.HEIGHT))
+                self.configure(image=self._img)
+            except Exception:
+                pass
+            return
         try:
             self._img = ctk.CTkImage(light_image=self.texture(w, h, strong[0], soft[0]),
                                      dark_image=self.texture(w, h, strong[1], soft[1]),

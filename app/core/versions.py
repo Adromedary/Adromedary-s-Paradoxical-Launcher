@@ -15,6 +15,7 @@ GAME_VERSIONS = {
     "Victoria 3": ["1.14", "1.13", "1.12", "1.11", "1.10", "1.9", "1.8"],
     "Imperator": ["2.0"],
     "Crusader Kings II": ["3.3"],
+    "Project Zomboid": ["42.22", "42.13", "42.12", "42.0", "41.78"],
 }
 
 
@@ -33,10 +34,35 @@ def clean(v):
     return m.group(0) if m else ""
 
 
+def _vint(v):
+    p = [int(x) for x in re.findall(r"\d+", v)[:2]] + [0]
+    return p[0] * 1000 + min(p[1], 999)
+
+
+def _zomboid_fits(spec, game_version):
+    """Project Zomboid's 'what it runs on' texts (games/zomboid.supported_text): '42+', '42.0–42.12',
+    'Build 41 only'."""
+    g = clean(game_version)
+    if not g:
+        return None
+    gi = _vint(g)
+    if spec.startswith("Build 41"):
+        return gi < 42000
+    lo, _, hi = spec.rstrip("+").partition("–")
+    if lo and gi < _vint(lo):
+        return False
+    if hi and gi > _vint(hi):
+        return False
+    return True
+
+
 def compatible(supported, game_version):
     """Does a mod's supported_version fit the game version?
     Compares major.minor like the launcher's warning does; '*' matches anything from there on.
     Returns None when either side is unknown (then no warning is shown)."""
+    s = (supported or "").strip()
+    if s.endswith("+") or "–" in s or s.startswith("Build 41"):
+        return _zomboid_fits(s, game_version)
     spec, game = _parts(supported), _parts(clean(game_version))
     if not spec or not game:
         return None

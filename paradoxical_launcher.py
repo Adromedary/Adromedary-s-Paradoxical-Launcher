@@ -25,6 +25,7 @@ import sys
 import os
 import pickle
 import queue
+import glob
 import threading
 import time
 import tkinter as tk
@@ -35,6 +36,11 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from app import legacy
+from app.analysis import pz as PZ
+from app.games import zomboid as Z
+from app.games import is_zomboid, is_generic
+from app.games import generic as G
+from app.analysis import generic as GA
 from app.analysis import analysis as A
 from app.analysis import checks as C
 from app.core import dlcs as D
@@ -53,10 +59,12 @@ from app.gui.catch import KIND_COLOR, CatchPage
 from app.gui.common import DATA_HINT, DATA_ROOT_HINT, IS_WIN
 from app.online import sources as S
 from app.online.browser_helper import BrowserBridge
-from app.gui.common import (COLORFUL, PALETTE, TAB_COLORS, Ribbon, ACCENT, ACCENT_HI, ACCENT_SOFT, APP_DIR, APP_NAME, APP_SHORT, APP_VERSION, AUTHOR, BG, BORDER,
+from app.gui.common import brand as brand_name
+from app.gui.common import Tree, clearable, work_area, FONT
+from app.gui.common import (COLORFUL, NEON, PALETTE, Ribbon, ACCENT_FILL, ON_PLAY, TOOL_BTN, tab_colors, ACCENT, ACCENT_HI, ACCENT_SOFT, APP_DIR, APP_NAME, APP_SHORT, APP_VERSION, AUTHOR, BG, BORDER,
                             CARD, CARD_HI, COLUMNS, CRIT, ERR, FAINT, MUTED, MUTED_SOFT, OK, PLAY, PLAY_HI, SHADOW,
-                            SURFACE, TEAL, TEAL_SOFT, TEXT, THEMES, WARN, WARN_ICON, WARN_SOFT, WHITE,
-                            Banner, button, card, center_on_screen, ctk_image, error_log, fit_geometry, font, icon,
+                            SURFACE, TEXT, THEMES, WARN, WARN_ICON, WARN_SOFT, WHITE,
+                            Notifier, button, card, center_on_screen, ctk_image, error_log, fit_geometry, font, icon,
                             open_folder, pick, px, set_root, Split, style_trees, TabBar, Tooltip, units)
 from app.core.profiles import Profiles
 from app.gui.conflicts import ConflictsPage
@@ -77,18 +85,23 @@ TABS = ["Browse", "Catch", "Library", "Playsets", "DLC", "Conflicts", "Crashes"]
 TAB_ICONS = {"Browse": "browse", "Catch": "download", "Library": "library", "Playsets": "playsets", "DLC": "dlc",
              "Conflicts": "conflicts", "Crashes": "crash"}
 OTHER_FOLDER = "Other mod folder..."
+ADD_GAME = "Add a game..."
 CHECK_KEEP_CHOICES = (10, 25, 50, 100, 200, 500)
 
 DEFAULTS = {
     "mod_dir": "",
     "other_dir": os.path.join(APP_DIR, "downloads"),
-    "workers": 2,
+    "workers": 1,                 # downloads at a time
+    "workers_reset": False,       # 3.0 set everyone to one download at a time, once
     "order": list(S.DEFAULT_ORDER),
     "enabled": {k: True for k in S.DEFAULT_ORDER},
     "steam_owned": {},            # {game: True/False}: Steam only serves Workshop files to owners
     "steam_user": "", "modio_key": "", "github_token": "",
     "skip_existing": True,
     "check_window": True,
+    "check_adblock": True,        # the check window doesn't load ads, pop-ups or trackers
+    "launch_options": {},         # {game: extra arguments for Play}
+    "custom_games": {},           # games you added: {name: {"appid", "mod_dir", "exe"}}
     "verify_timeout": 300,        # seconds to wait for you to tick a site's human check
     "steam_idle_timeout": 0,      # 0 = automatic (4 min anonymous, 15 min with a login)
     "mod_sort": "Name",
@@ -129,7 +142,8 @@ DEFAULTS = {
 NOT_IN_SETTINGS_WINDOW = ("mod_dir", "workers", "game_versions", "ignored_mods", "tab", "show_log", "play_continue",
                           "play_debug", "mod_sort", "mod_sort_desc", "ws_sort", "ws_hide_installed", "ws_view",
                           "panes", "welcome_done", "geometry", "catch_links", "columns", "role_overrides",
-                          "lib_playset", "hidden_issues", "seen_version", "seen_crashes", "crash_hunt", "disabled_dlcs")
+                          "lib_playset", "hidden_issues", "seen_version", "seen_crashes", "crash_hunt", "disabled_dlcs",
+                          "workers_reset")
 
 
 def load_settings():
@@ -147,6 +161,8 @@ def load_settings():
     cfg["enabled"] = {k: bool(cfg["enabled"].get(k, True)) for k in S.DEFAULT_ORDER}
     if not any(cfg["enabled"].values()):
         cfg["enabled"]["steam"] = True
+    if not cfg.get("workers_reset"):                    # 3.0: one download at a time is the default now
+        cfg["workers"], cfg["workers_reset"] = 1, True
     cfg["workers"] = max(1, min(5, int(cfg.get("workers") or 1)))
     if cfg.get("tab") not in TABS:
         cfg["tab"] = "Browse"
@@ -167,21 +183,53 @@ def save_settings(cfg):
         pass
 
 
+LOG_DIR = os.path.join(APP_DIR, "logs")
+_log_lock = threading.Lock()
+
+
+def write_log_file(msg):
+    """Everything the Catch log shows also goes to logs\\launcher_<date>.log (14 days kept), so what went
+    wrong in a long run can be read afterwards."""
+    try:
+        with _log_lock:
+            os.makedirs(LOG_DIR, exist_ok=True)
+            day = time.strftime("%Y-%m-%d")
+            path = os.path.join(LOG_DIR, f"launcher_{day}.log")
+            new = not os.path.exists(path)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%H:%M:%S')}  {msg}\n")
+            if new:
+                old = sorted(glob.glob(os.path.join(LOG_DIR, "launcher_*.log")))[:-14]
+                for o in old:
+                    os.remove(o)
+    except Exception:
+        pass
+
+
 def load_catch_list():
-    """{workshop id: title} in the order they were added."""
+    """({workshop id: title} in the order they were added, {collection id: {"title", "members": [ids]}})."""
     try:
         with open(CATCH_FILE, encoding="utf-8") as f:
             data = json.load(f)
-        return {str(x["id"]): str(x.get("title") or x["id"]) for x in data.get("items", []) if x.get("id")}
+        items = {str(x["id"]): str(x.get("title") or x["id"]) for x in data.get("items", []) if x.get("id")}
+        groups = {}
+        for g in data.get("collections", []):
+            if g.get("id"):
+                members = [str(m) for m in g.get("members", []) if str(m) in items]
+                if members:
+                    groups[str(g["id"])] = {"title": str(g.get("title") or g["id"]), "members": members}
+        return items, groups
     except Exception:
-        return {}
+        return {}, {}
 
 
-def save_catch_list(items):
+def save_catch_list(items, groups=None):
     try:
         tmp = CATCH_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"items": [{"id": k, "title": v} for k, v in items.items()]}, f, indent=1)
+            json.dump({"items": [{"id": k, "title": v} for k, v in items.items()],
+                       "collections": [{"id": k, "title": g["title"], "members": g["members"]}
+                                       for k, g in (groups or {}).items()]}, f, indent=1)
         os.replace(tmp, CATCH_FILE)
     except Exception:
         pass
@@ -193,83 +241,158 @@ def steam_allowed(cfg, game):
 
 
 # ================================================================== loading screen
-class Splash(ctk.CTkToplevel):
-    """Shown once while the app starts: builds every tab, reads the mods, loads (or works out) the
-    playset's check, decodes the pictures and draws the lists, so the window opens ready to use."""
+class Splash(tk.Toplevel):
+    """The loading screen, shown once while the app starts: the banner (assets/splash.jpg, drawn by
+    tools/make_banner.py) with a progress bar, what's happening and how far it is. It builds every tab,
+    reads the mods, loads (or works out) the playset's check, decodes the pictures and draws the lists, so
+    the window opens ready to use.
 
-    W, H, R = 520, 360, 22                    # design size and corner radius
-    PAPER = ("#fbf8f1", "#1f1c25")            # a warm sheet of paper (light) / dark vellum
-    EDGE = ("#d9ccb2", "#3b3446")
-    TRACK = ("#ece3d2", "#2d2836")
+    A plain Tk window drawn on one canvas, sized and placed in real screen pixels: nothing rescales or moves
+    it afterwards, and it is put in the exact middle of the screen (the whole monitor the mouse is on, at its
+    current resolution) before it appears, and kept there."""
+
+    IMAGE = "splash.jpg"
+    RATIO = 640 / 1600                        # the picture's shape
+    WIDTH = 880                               # design width; never more than 62 % of the screen's width
+    KEY = "#010103"                           # see-through around the rounded corners (Windows)
 
     def __init__(self, app):
-        dark = ctk.get_appearance_mode() == "Dark"
-        edge = self.EDGE[1 if dark else 0]
-        # the corners outside the rounded sheet are made see-through (Windows): a colour one step off
-        # the edge colour, so the smoothed corner pixels blend into the edge and leave no fringe
-        key = "#%02x%02x%02x" % tuple(min(255, int(edge[i:i + 2], 16) + (1 if i == 1 else 0)) for i in (1, 3, 5))
-        super().__init__(app, fg_color=key)
+        super().__init__(app)
+        self.withdraw()                       # placed first, shown after: it never appears anywhere else
         self.overrideredirect(True)
+        self.configure(bg=self.KEY)
         try:
             self.attributes("-topmost", True)
         except tk.TclError:
             pass
-        rounded = True
+        self.rounded = True
         try:
-            self.attributes("-transparentcolor", key)
-        except tk.TclError:                   # not on this system: a plain sheet with square corners
-            rounded = False
-            self.configure(fg_color=edge)
-        sheet = ctk.CTkFrame(self, fg_color=self.PAPER, corner_radius=self.R if rounded else 0,
-                             border_width=2, border_color=self.EDGE, bg_color=key if rounded else edge)
-        sheet.pack(fill="both", expand=True)
-        inner = ctk.CTkFrame(sheet, fg_color="transparent")          # centred on the sheet
-        inner.pack(expand=True, padx=self.R // 2 + 4, pady=self.R // 2 + 2)
+            self.attributes("-transparentcolor", self.KEY)
+        except tk.TclError:                   # not on this system: square corners
+            self.rounded = False
         try:
-            self._logo = ctk_image(appicon.render(256), (104, 104))
-            ctk.CTkLabel(inner, text="", image=self._logo).pack(pady=(0, 6))
-        except Exception:
-            pass
-        ctk.CTkLabel(inner, text=APP_NAME, text_color=TEXT, font=font(18, "bold")).pack()
-        ctk.CTkLabel(inner, text=f"version {APP_VERSION}  ·  by {AUTHOR}", text_color=MUTED,
-                     font=font(11)).pack(pady=(2, 0))
-        ctk.CTkFrame(inner, fg_color=self.EDGE, height=1, width=320).pack(pady=(14, 0))   # a ruled line
-        # the loading bar: a real progress track, how far it is and what it's doing
-        self.bar = ctk.CTkProgressBar(inner, width=400, height=14, corner_radius=7, fg_color=self.TRACK,
-                                      progress_color=ACCENT, border_width=1, border_color=self.EDGE)
-        self.bar.set(0)
-        self.bar.pack(pady=(16, 6))
-        row = ctk.CTkFrame(inner, fg_color="transparent", width=400, height=20)
-        row.pack(fill="x")
-        row.pack_propagate(False)
-        self.lbl = ctk.CTkLabel(row, text="Starting...", text_color=MUTED, font=font(11), anchor="w")
-        self.lbl.pack(side="left")
-        self.pct = ctk.CTkLabel(row, text="0%", text_color=TEXT, font=font(11, "bold"), anchor="e")
-        self.pct.pack(side="right")
-        self.target = self.shown = 0.0
-        self._size = None
-        self.center()
-        self.update()
-        self.center()                         # again from the size it really got
-        self.after(250, self.center)
-        self._tick()
-
-    def center(self):
-        """In the exact middle of the monitor the mouse is on, measured from the size the sheet really got
-        on screen (display scaling applied), so it sits centred on any resolution, ultrawide included."""
-        try:
-            k = ctk.ScalingTracker.get_window_scaling(self)
+            k = ctk.ScalingTracker.get_window_scaling(app)
         except Exception:
             k = 1.0
-        if self._size is None:
-            got = center_on_screen(self, round(self.W * k), round(self.H * k))
-        else:
-            got = center_on_screen(self)
-        self._size = got or self._size or (1, 1)
+        ax, ay, aw, ah = work_area(self, whole=True)
+        self.w = int(min(self.WIDTH * k, aw * 0.62, 1600))
+        self.h = int(round(self.w * self.RATIO))
+        self.k = self.w / 1600                # picture pixels -> screen pixels
+        self.cv = tk.Canvas(self, width=self.w, height=self.h, bg=self.KEY, highlightthickness=0, bd=0)
+        self.cv.pack()
+        self._draw_picture()
+        # the progress bar, what's happening and how far: over the dark band at the bottom of the picture
+        self.bx0, self.bx1 = round(80 * self.k), self.w - round(80 * self.k)
+        self.bh = max(6, round(14 * self.k))
+        self.by = round(585 * self.k)
+        self._track = self._bar_image(self.bx1 - self.bx0, False)
+        self.cv.create_image(self.bx0, self.by, image=self._track, anchor="nw")
+        self._fill_img, self._fill_w = None, -1
+        self._fill = self.cv.create_image(self.bx0, self.by, anchor="nw")
+        fs = max(9, round(22 * self.k))
+        self.lbl = self.cv.create_text(self.bx0, self.by - round(14 * self.k), anchor="sw", text="Starting...",
+                                       fill="#b9bde0", font=(FONT, -fs))
+        self.pct = self.cv.create_text(self.bx1, self.by - round(14 * self.k), anchor="se", text="0%",
+                                       fill="#eaf2ff", font=(FONT, -fs, "bold"))
+        self.cv.create_text(self.w - round(34 * self.k), round(30 * self.k), anchor="ne",
+                            text=f"version {APP_VERSION}  \u00B7  by {AUTHOR}", fill="#8d90c0",
+                            font=(FONT, -max(8, round(18 * self.k))))
+        self.target = self.shown = 0.0
+        self._xy = None
+        self.center()
+        super().deiconify()
+        self.update()
+        self.center()                          # again, now that it's on screen
+        self.after(60, self.center)
+        self.after(300, self.center)
+        self._tick()
 
+    # ---------------------------------------------------------------- drawing
+    def _draw_picture(self):
+        self._pic = None
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+            path = os.path.join(os.path.dirname(appicon.icon_path()) or os.path.join(APP_DIR, "assets"),
+                                self.IMAGE)
+            im = Image.open(path).convert("RGB").resize((self.w, self.h), Image.LANCZOS)
+            if self.rounded:
+                r = max(6, round(26 * self.k))
+                big = Image.new("L", (self.w * 3, self.h * 3), 0)     # drawn large and shrunk: smooth corners
+                ImageDraw.Draw(big).rounded_rectangle((0, 0, self.w * 3 - 1, self.h * 3 - 1), r * 3, fill=255)
+                mask = big.resize((self.w, self.h), Image.LANCZOS)
+                key = tuple(int(self.KEY[i:i + 2], 16) for i in (1, 3, 5))
+                bg = Image.new("RGB", (self.w, self.h), key)
+                bg.paste(im, (0, 0), mask)
+                im = bg
+            self._pic = ImageTk.PhotoImage(im, master=self)
+            self.cv.create_image(0, 0, image=self._pic, anchor="nw")
+        except Exception:                     # no picture (or no Pillow): the name on the night colour
+            self.cv.create_rectangle(0, 0, self.w, self.h, fill="#0b0918", outline="#ff2fb4", width=2)
+            self.cv.create_text(self.w // 2, round(self.h * 0.4), text=APP_NAME, fill="#eaf2ff",
+                                font=(FONT, -max(14, round(60 * self.k)), "bold"))
+
+    def _bar_image(self, width, filled):
+        """The bar's track (dark) or its fill (cyan to magenta), with round ends."""
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+            width = max(1, width)
+            h = self.bh
+            im = Image.new("RGBA", (width * 3, h * 3), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            if filled:
+                for x in range(width * 3):
+                    t = x / max(1, width * 3 - 1)
+                    c = tuple(int(a + (b - a) * t) for a, b in zip((25, 227, 255), (255, 47, 180)))
+                    d.line([(x, 0), (x, h * 3)], fill=c + (255,))
+                m = Image.new("L", im.size, 0)
+                ImageDraw.Draw(m).rounded_rectangle((0, 0, width * 3 - 1, h * 3 - 1), h * 3 // 2, fill=255)
+                im.putalpha(m)
+            else:
+                d.rounded_rectangle((0, 0, width * 3 - 1, h * 3 - 1), h * 3 // 2, fill=(28, 24, 58, 255),
+                                    outline=(60, 52, 110, 255), width=3)
+            im = im.resize((width, h), Image.LANCZOS)
+            return ImageTk.PhotoImage(im, master=self)
+        except Exception:
+            return None
+
+    def _draw_fill(self):
+        w = int(round((self.bx1 - self.bx0) * self.shown))
+        if w == self._fill_w:
+            return
+        self._fill_w = w
+        if w < self.bh:                       # too short for round ends yet
+            self.cv.itemconfigure(self._fill, image="")
+            return
+        self._fill_img = self._bar_image(w, True)
+        if self._fill_img is None:            # no Pillow: a plain bar
+            self.cv.delete("plain")
+            self.cv.create_rectangle(self.bx0, self.by, self.bx0 + w, self.by + self.bh, fill="#19e3ff",
+                                     outline="", tags="plain")
+        else:
+            self.cv.itemconfigure(self._fill, image=self._fill_img)
+
+    # ---------------------------------------------------------------- the exact middle of the screen
+    def center(self):
+        """Put it in the exact middle of the screen (the whole monitor the mouse is on, at its current
+        resolution), in real pixels; its size is fixed in real pixels too, so display scaling can't shift it."""
+        try:
+            ax, ay, aw, ah = work_area(self, whole=True)
+            x, y = ax + max(0, (aw - self.w) // 2), ay + max(0, (ah - self.h) // 2)
+            self._xy = (x, y)
+            self.geometry(f"{self.w}x{self.h}+{x}+{y}")
+        except tk.TclError:
+            pass
+
+    def deiconify(self):
+        self.center()
+        super().deiconify()
+        self.lift()
+        self.after(60, self.center)
+
+    # ---------------------------------------------------------------- progress
     def _tick(self):
         """Move the bar smoothly towards where the work is; during a long step it keeps creeping a little,
-        so it never looks frozen."""
+        so it never looks frozen. Also puts the window back in the middle if anything moved it."""
         try:
             if not self.winfo_exists():
                 return
@@ -278,10 +401,9 @@ class Splash(ctk.CTkToplevel):
                 self.shown = min(self.shown, self.target)
             elif self.shown < min(0.985, self.target + 0.05):
                 self.shown += 0.0006
-            self.bar.set(self.shown)
-            self.pct.configure(text=f"{int(round(self.shown * 100))}%")
-            size = (self.winfo_width(), self.winfo_height())
-            if self._size and size != tuple(self._size) and size[0] > 1:
+            self._draw_fill()
+            self.cv.itemconfigure(self.pct, text=f"{int(round(self.shown * 100))}%")
+            if self._xy and self.winfo_viewable() and (self.winfo_x(), self.winfo_y()) != self._xy:
                 self.center()
             self.after(30, self._tick)
         except tk.TclError:
@@ -290,19 +412,18 @@ class Splash(ctk.CTkToplevel):
     def note(self, text, fraction):
         """Like step, without drawing right away (for progress that arrives while the app is busy)."""
         try:
-            self.lbl.configure(text=text if len(text) <= 64 else text[:61] + "...")
+            self.cv.itemconfigure(self.lbl, text=text if len(text) <= 70 else text[:67] + "...")
             self.target = max(self.target, max(0.0, min(1.0, fraction)))
         except tk.TclError:
             pass
 
     def step(self, text, fraction):
         try:
-            self.lbl.configure(text=text if len(text) <= 64 else text[:61] + "...")
-            self.target = max(self.target, max(0.0, min(1.0, fraction)))
+            self.note(text, fraction)
             if fraction >= 1.0:
                 self.shown = 1.0
-                self.bar.set(1.0)
-                self.pct.configure(text="100%")
+                self._draw_fill()
+                self.cv.itemconfigure(self.pct, text="100%")
             self.update()
         except tk.TclError:
             pass
@@ -437,6 +558,193 @@ class AskCheckDialog(ctk.CTkToplevel):
         self.on_choice(choice)
 
 
+# ================================================================== adding a game
+class AddGameDialog(ctk.CTkToplevel):
+    """Add any game: pick it (a list of Workshop games, or any Steam app ID) and the folder its mods go in."""
+
+    def __init__(self, app, on_done):
+        super().__init__(app, fg_color=BG)
+        self.app, self.on_done, self.done = app, on_done, False
+        self.title(f"Add a game - {APP_NAME}")
+        self.resizable(False, False)
+        self.transient(app)
+        appicon.apply(self, APP_DIR)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=24, pady=(20, 8))
+        top = ctk.CTkFrame(body, fg_color="transparent")
+        top.pack(fill="x")
+        ctk.CTkLabel(top, text="", image=icon("plus", 30, ACCENT)).pack(side="left", padx=(0, 12), anchor="n")
+        tx = ctk.CTkFrame(top, fg_color="transparent")
+        tx.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(tx, text="Add a game", text_color=TEXT, font=font(16, "bold"), anchor="w").pack(fill="x")
+        ctk.CTkLabel(tx, text="Any game with a Steam Workshop: Browse, Catch (Steam, SkyMods and the other sites), "
+                              "the Library and a basic conflict check (mods shipping the same files) work for it. "
+                              "Each folder in its mod folder is one mod.", text_color=MUTED, font=font(12),
+                     anchor="w", justify="left", wraplength=460).pack(fill="x", pady=(4, 0))
+        form = ctk.CTkFrame(body, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
+        form.pack(fill="x", pady=(14, 0))
+        form.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(form, text="Game", text_color=TEXT, font=font(12, "bold")).grid(row=0, column=0, sticky="nw",
+                                                                                   padx=12, pady=(14, 4))
+        # the game: type to filter the list (or type a name of your own), pick one in the list below
+        gbox = ctk.CTkFrame(form, fg_color="transparent")
+        gbox.grid(row=0, column=1, sticky="ew", padx=(0, 12), pady=(12, 4))
+        gbox.grid_columnconfigure(0, weight=1)
+        self.pick = ctk.CTkEntry(gbox, height=30, fg_color=CARD_HI, border_color=BORDER, text_color=TEXT,
+                                 font=font(12), placeholder_text="Type to search the list, or the game's name")
+        self.pick.set = lambda text: (self.pick.delete(0, "end"), self.pick.insert(0, text))
+        self.pick.grid(row=0, column=0, sticky="ew")
+        self.pick.bind("<KeyRelease>", lambda e: self._filter_games())
+        clearable(self.pick, self._filter_games)
+        self.games = Tree(gbox, [("name", "Workshop games", 260, "w", True), ("appid", "App ID", 80, "e", False)],
+                          selectmode="browse", height=8, main="name")
+        self.games.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self.games.tree.bind("<<TreeviewSelect>>", lambda e: self._game_row())
+        self.game_rows = {}
+        self._filter_games()
+        ctk.CTkLabel(form, text="Steam app ID", text_color=TEXT, font=font(12, "bold")).grid(row=1, column=0,
+                                                                                           sticky="w", padx=12, pady=4)
+        idrow = ctk.CTkFrame(form, fg_color="transparent")
+        idrow.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=4)
+        self.appid = ctk.StringVar()
+        ctk.CTkEntry(idrow, textvariable=self.appid, width=120, height=30, fg_color=CARD_HI, border_color=BORDER,
+                     text_color=TEXT, font=font(12)).pack(side="left")
+        button(idrow, "Look up", self._lookup, width=90, icon_name="search").pack(side="left", padx=8)
+        ctk.CTkLabel(form, text="Not in the list? Type its app ID (the number in its Steam store or Workshop "
+                                "address) and Look up.", text_color=MUTED, font=font(11), anchor="w", justify="left",
+                     wraplength=380).grid(row=2, column=1, sticky="w", padx=(0, 12))
+        ctk.CTkLabel(form, text="Mod folder", text_color=TEXT, font=font(12, "bold")).grid(row=3, column=0,
+                                                                                         sticky="w", padx=12, pady=4)
+        frow = ctk.CTkFrame(form, fg_color="transparent")
+        frow.grid(row=3, column=1, sticky="ew", padx=(0, 12), pady=4)
+        frow.grid_columnconfigure(0, weight=1)
+        self.folder = ctk.StringVar()
+        ctk.CTkEntry(frow, textvariable=self.folder, height=30, fg_color=CARD_HI, border_color=BORDER,
+                     text_color=TEXT, font=font(12)).grid(row=0, column=0, sticky="ew")
+        button(frow, "", self._browse, width=36, icon_name="folder").grid(row=0, column=1, padx=(6, 0))
+        ctk.CTkLabel(form, text="Where the game reads its mods from (for example RimWorld's Mods folder, Cities: "
+                                "Skylines' Addons\\Mods, Kenshi's mods). Mods are installed here, one folder each.",
+                     text_color=MUTED, font=font(11), anchor="w", justify="left", wraplength=380).grid(
+            row=4, column=1, sticky="w", padx=(0, 12), pady=(0, 12))
+        self.msg = ctk.CTkLabel(body, text="", text_color=WARN, font=font(12), anchor="w")
+        self.msg.pack(fill="x", pady=(8, 0))
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.pack(fill="x", padx=24, pady=(6, 20))
+        button(foot, "Add the game", self._ok, primary=True, width=140, icon_name="check").pack(side="right")
+        button(foot, "Cancel", self._cancel, width=90).pack(side="left")
+        self.name_found = ""
+        center_on_screen(self)
+        self.after(120, self._grab)
+
+    def _grab(self):
+        try:
+            self.grab_set()
+            self.focus()
+        except Exception:
+            pass
+
+    def _filter_games(self):
+        """Show the Workshop games whose name (or app ID) has what's typed in the Game box."""
+        t = self.games.tree
+        q = self.pick.get().strip().lower()
+        t.delete(*t.get_children())
+        self.game_rows.clear()
+        rows = [(n, a) for n, a in sorted(G.WORKSHOP_GAMES, key=lambda g: g[0].lower())
+                if not q or q in n.lower() or q == a]
+        if not rows and q:                     # what's typed doesn't match: show the whole list again
+            rows = sorted(G.WORKSHOP_GAMES, key=lambda g: g[0].lower())
+        for i, (n, a) in enumerate(rows):
+            self.game_rows[t.insert("", "end", values=(n, a), tags=("odd",) if i % 2 else ())] = n
+
+    def _game_row(self):
+        sel = self.games.tree.selection()
+        if sel and sel[0] in self.game_rows:
+            name = self.game_rows[sel[0]]
+            self.pick.set(name)
+            self._picked(name)
+
+    def _picked(self, name):
+        appid = dict(G.WORKSHOP_GAMES).get(name)
+        if appid:
+            self.appid.set(appid)
+            self.name_found = name
+            self.msg.configure(text="")
+
+    def _lookup(self):
+        appid = self.appid.get().strip()
+        if not appid.isdigit():
+            self.msg.configure(text="The app ID is a number (for example 294100 for RimWorld).")
+            return
+        known = {a: n for n, a in G.WORKSHOP_GAMES}.get(appid)
+        if known:
+            self.pick.set(known)
+            self.name_found = known
+            self.msg.configure(text="")
+            return
+        self.msg.configure(text="Asking Steam...", text_color=MUTED)
+
+        def work():
+            from app.online import net as N
+            name = G.steam_name(N.Net(), appid)
+            self.app.q.put(("call", lambda: self._found(appid, name)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _found(self, appid, name):
+        if not self.winfo_exists() or self.appid.get().strip() != appid:
+            return
+        if name:
+            self.pick.set(name)
+            self.name_found = name
+            self.msg.configure(text=f"Steam app {appid}: {name}", text_color=OK)
+        else:
+            self.msg.configure(text="Steam didn't answer with a game for that ID. Type the game's name in the Game "
+                                    "box yourself.", text_color=WARN)
+
+    def _browse(self):
+        d = filedialog.askdirectory(title="Choose the game's mod folder", parent=self,
+                                    initialdir=self.folder.get() or installer.documents_dir())
+        if d:
+            self.folder.set(os.path.normpath(d))
+
+    def _ok(self):
+        name = self.pick.get().strip()
+        appid = self.appid.get().strip()
+        folder = self.folder.get().strip()
+        known = LA.game_info(name)
+        if not name:
+            self.msg.configure(text="Pick the game (or type its name).", text_color=WARN)
+            return
+        if not appid.isdigit():
+            self.msg.configure(text="Its Steam app ID is needed (it tells the download sites which game it is).",
+                               text_color=WARN)
+            return
+        if known and known.get("kind") != G.KIND:
+            self.msg.configure(text=f"{name} is supported already: pick it in the game menu (or its mod folder "
+                                    "with Other mod folder).", text_color=WARN)
+            return
+        if not folder or not os.path.isdir(folder):
+            self.msg.configure(text="Choose the folder the game reads its mods from.", text_color=WARN)
+            return
+        self.done = True
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.destroy()
+        self.on_done(name, appid, folder)
+
+    def _cancel(self):
+        if self.done:
+            return
+        self.done = True
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.destroy()
+
+
 # ================================================================== required mods
 class DepsDialog(ctk.CTkToplevel):
     """A mod needs other Workshop mods you don't have (or have in an older version): catch them too?"""
@@ -540,8 +848,9 @@ class WelcomeWindow(ctk.CTkToplevel):
         tt.pack(side="left", fill="x", expand=True)
         ctk.CTkLabel(tt, text=f"Welcome to {APP_NAME}", text_color=TEXT, font=font(19, "bold"), anchor="w",
                      justify="left", wraplength=480).pack(fill="x")
-        ctk.CTkLabel(tt, text="Find, download, sort and play mods for Paradox games. Three quick questions and "
-                              "you're set; both can be changed later in Settings.", text_color=MUTED, font=font(12),
+        ctk.CTkLabel(tt, text="Find, download, sort and play mods for Paradox games, Project Zomboid and any "
+                              "Steam Workshop game. Three quick questions and you're set; all of them can be "
+                              "changed later in Settings.", text_color=MUTED, font=font(12),
                      anchor="w", justify="left", wraplength=480).pack(fill="x", pady=(2, 0))
 
         # 1. the game
@@ -609,7 +918,7 @@ class WelcomeWindow(ctk.CTkToplevel):
         self.after(150, self._grab)
 
     def _step(self, parent, row, n, text):
-        ctk.CTkLabel(parent, text=str(n), width=30, height=30, corner_radius=15, fg_color=ACCENT, text_color="white",
+        ctk.CTkLabel(parent, text=str(n), width=30, height=30, corner_radius=15, fg_color=ACCENT_FILL, text_color="white",
                      font=font(13, "bold")).grid(row=row, column=0, sticky="nw", padx=(0, 12), pady=(22, 6))
         ctk.CTkLabel(parent, text=text, text_color=TEXT, font=font(15, "bold"), anchor="w"
                      ).grid(row=row, column=1, sticky="w", pady=(22, 6))
@@ -675,6 +984,9 @@ PALETTE_PREVIEW = [
     ("Colorful", "Warm parchment and royal tones. Every tab has its own colour, with a heraldic ribbon under "
                  "the top bar.", ["#ece2cf", "#fffaf1", "#7333a8", "#2458c9", "#1c8049", "#ad5f08", "#b8263a",
                                   "#1e1727"]),
+    ("Neon", "A night city: glowing cyan and magenta on near-black, sharp corners, outlined buttons and a lit "
+             "tube under the top bar. Always dark.", ["#07060f", "#0f0c1e", "#19e3ff", "#ff2fb4", "#2dff9b",
+                                                       "#c08cff", "#ffb22e"]),
 ]
 
 
@@ -747,16 +1059,20 @@ class SettingsWindow(ctk.CTkToplevel):
         self.check = ctk.BooleanVar(value=self.cfg["check_window"] and has_view)
         self._switch(d, 5, "When a site shows a 'verify you are human' check, open it in a window so I can tick it",
                      self.check, enabled=has_view)
-        self._note(d, 6, "You tick the box yourself; the app never does it for you. Without this, a site showing "
-                         "the check is skipped for that run." if has_view else
+        self._note(d, 6, "Most checks pass by themselves and the window never shows. When one wants a click, the "
+                         "window shows up and that mod waits; the app never ticks it for you. If nobody ticks it, "
+                         "the site rests a little (longer each time) and the run goes on; those mods get another try "
+                         "at the end." if has_view else
                          "Unavailable: the pywebview package is missing. Rebuild with " +
                          ("build.bat." if IS_WIN else "build_linux.sh."), indent=58)
+        self.adblock = ctk.BooleanVar(value=self.cfg.get("check_adblock", True))
+        self._switch(d, 7, "Block ads, pop-ups and trackers in the check window", self.adblock, enabled=has_view)
 
         # ---- games
         gs = self._section("Games", "For each game: where it's installed (Play starts it from there, and the "
                                     "conflict check compares mods with the game's own files) and whether you own it "
                                     "on Steam (Steam only gives Workshop files to owners).")
-        self.game_vars, self.owned_vars = {}, {}
+        self.game_vars, self.owned_vars, self.opt_vars = {}, {}, {}
         games = [n for n, _ in installer.detect_mod_dirs()]
         if app.game() and app.game() not in games:
             games.append(app.game())
@@ -770,7 +1086,30 @@ class SettingsWindow(ctk.CTkToplevel):
             self.owned_vars[game] = var
             ctk.CTkSwitch(box, text="I own it on Steam", variable=var, progress_color=ACCENT, text_color=TEXT,
                           font=font(12), command=self._draw_chain).grid(row=2, column=0, sticky="w", padx=12,
-                                                                         pady=(2, 10))
+                                                                         pady=(2, 4))
+            pz = LA.game_info(game).get("kind") == "zomboid"
+            hint = ("Added when Play starts the game. Java options (-Xmx8g, -agentlib:zbNative, -javaagent:...) are "
+                    "put before \"--\" and game options (-debug, -nosteam...) after it, the way "
+                    "ProjectZomboid64.exe expects; type \"--\" yourself to split them your way." if pz else
+                    "Added when Play starts the game, e.g. -debug_mode or -continuelastsave.")
+            self.opt_vars[game] = self._field(box, 3, "Launch options",
+                                              self.cfg.get("launch_options", {}).get(game, ""), hint)
+            if LA.game_info(game).get("kind") == G.KIND:
+                cg = self.cfg.get("custom_games", {}).get(game, {})
+                self._note(box, 4, f"Added by you: Steam app {cg.get('appid', '?')}, mods in {cg.get('mod_dir', '?')}"
+                                   + (f", program {cg['exe']}" if cg.get("exe") else
+                                      " (Play starts it through Steam, or asks for its program once)") + ".",
+                           indent=12)
+                row = ctk.CTkFrame(box, fg_color="transparent")
+                row.grid(row=5, column=0, sticky="w", padx=12, pady=(2, 10))
+                current = game == app.game()
+                b = button(row, "Remove this game", lambda g=game, w=row: self._remove_game(g, w), width=150,
+                           icon_name="trash", danger=True)
+                b.pack(side="left")
+                if current:
+                    b.configure(state="disabled")
+                    ctk.CTkLabel(row, text="Pick another game at the top to remove this one.", text_color=MUTED,
+                                 font=font(11)).pack(side="left", padx=8)
 
         # ---- sorting and conflicts
         so = self._section("Checks & sorting", "When your playset is checked for conflicts, how Auto-sort "
@@ -884,11 +1223,11 @@ class SettingsWindow(ctk.CTkToplevel):
             strip = ctk.CTkFrame(card_, fg_color="transparent")
             strip.pack(anchor="w", padx=12, pady=(12, 6))
             for col in sw:
-                ctk.CTkFrame(strip, width=26, height=26, corner_radius=6, fg_color=col, border_width=1,
+                ctk.CTkFrame(strip, width=22, height=22, corner_radius=5, fg_color=col, border_width=1,
                              border_color=BORDER).pack(side="left", padx=(0, 4))
             ctk.CTkLabel(card_, text=name, text_color=TEXT, font=font(13, "bold"), anchor="w").pack(anchor="w", padx=12)
             ctk.CTkLabel(card_, text=blurb, text_color=MUTED, font=font(11), anchor="w", justify="left",
-                         wraplength=250).pack(anchor="w", padx=12, pady=(0, 12))
+                         wraplength=190).pack(anchor="w", padx=12, pady=(0, 12))
             for w in [card_, strip] + list(card_.winfo_children()) + list(strip.winfo_children()):
                 w.bind("<Button-1>", lambda e, n=name: self._pick_palette(n), add="+")
             self.pal_cards[name] = card_
@@ -899,10 +1238,12 @@ class SettingsWindow(ctk.CTkToplevel):
         self.theme = ctk.CTkSegmentedButton(mg, values=THEMES, font=font(12), selected_color=ACCENT,
                                             selected_hover_color=ACCENT_HI, unselected_color=CARD_HI,
                                             unselected_hover_color=BORDER, text_color=TEXT, fg_color=BORDER)
-        self.theme.set(self.cfg.get("theme", "System"))
-        self.theme.grid(row=1, column=0, sticky="w", padx=12)
-        self._note(mg, 2, "System follows your system's light/dark setting. The moon button in the top bar "
-                          "switches too, with either palette.")
+        self.theme.set("Dark" if NEON else self.cfg.get("theme", "System"))
+        if not NEON:                            # Neon is always dark: only the note shows
+            self.theme.grid(row=1, column=0, sticky="w", padx=12)
+        self._note(mg, 2, "The Neon palette is always dark; light and dark apply to Classic and Colorful." if NEON
+                   else "System follows your system's light/dark setting. The moon button in the top bar "
+                        "switches too, with Classic and Colorful.")
         lg = self._group(ap, "Layout")
         button(lg, "Reset panel sizes", self._reset_panes, width=150, icon_name="grid").grid(
             row=1, column=0, sticky="w", padx=12)
@@ -1066,6 +1407,16 @@ class SettingsWindow(ctk.CTkToplevel):
     def _effective(self, key):
         return self._steam_on() if key == "steam" else self.cfg["enabled"][key]
 
+    def _remove_game(self, game, row):
+        """Forget a game you added (its mods stay in their folder). Takes effect on Save."""
+        if not messagebox.askyesno(APP_NAME, f"Remove {game} from the app?\n\nIts mods stay in their folder; "
+                                             "you can add the game again any time.", parent=self):
+            return
+        self.removed_games = getattr(self, "removed_games", []) + [game]
+        for w in row.winfo_children():
+            w.destroy()
+        ctk.CTkLabel(row, text="Removed when you press Save.", text_color=WARN, font=font(12)).pack(side="left")
+
     def _draw_chain(self):
         for w in self.chain_box.winfo_children():
             w.destroy()
@@ -1154,6 +1505,16 @@ class SettingsWindow(ctk.CTkToplevel):
         owned = dict(self.cfg.get("steam_owned", {}))
         for game, var in self.owned_vars.items():
             owned[game] = bool(var.get())
+        for gone in getattr(self, "removed_games", ()):
+            self.cfg.setdefault("custom_games", {}).pop(gone, None)
+        opts = dict(self.cfg.get("launch_options", {}))
+        for game, var in self.opt_vars.items():
+            v = " ".join(var.get().split())
+            if v:
+                opts[game] = v
+            else:
+                opts.pop(game, None)
+        self.cfg["launch_options"] = opts
         if not any(steam_allowed(dict(self.cfg, steam_owned=owned), self.game) if k == "steam" else
                    self.cfg["enabled"][k] for k in self.cfg["order"]):
             messagebox.showwarning(APP_NAME, "Every download site is off for this game. Switch at least one on.",
@@ -1161,7 +1522,7 @@ class SettingsWindow(ctk.CTkToplevel):
             return
         self.cfg.update(steam_user=self.steam_user.get().strip(), modio_key=self.modio_key.get().strip(),
                         github_token=self.github_token.get().strip(), skip_existing=bool(self.skip.get()),
-                        check_window=bool(self.check.get()), theme=self.theme.get(), palette=self.palette,
+                        check_window=bool(self.check.get()), check_adblock=bool(self.adblock.get()), theme=self.cfg.get("theme", "System") if NEON else self.theme.get(), palette=self.palette,
                         other_dir=self.other_dir.get().strip() or DEFAULTS["other_dir"],
                         add_new_to_playset=bool(self.add_new.get()), workshop_hints=bool(self.hints.get()),
                         older_first=bool(self.older.get()), game_dirs=dirs, steam_owned=owned, ask_deps=bool(self.ask_deps.get()),
@@ -1204,7 +1565,7 @@ class WhatsNewWindow(ctk.CTkToplevel):
         body.grid(row=1, column=0, sticky="nsew", padx=12, pady=(10, 0))
         body.grid_columnconfigure(0, weight=1)
         for r, (title, ic, lines) in enumerate(HT.WHATS_NEW):
-            strong = TAB_COLORS[title][0] if (COLORFUL and title in TAB_COLORS) else ACCENT
+            strong = tab_colors(title)[0]
             c = ctk.CTkFrame(body, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
             c.grid(row=r, column=0, sticky="ew", padx=4, pady=5)
             c.grid_columnconfigure(1, weight=1)
@@ -1222,7 +1583,7 @@ class WhatsNewWindow(ctk.CTkToplevel):
         button(foot, "Close", self.destroy, primary=True, width=100, height=34).pack(side="right")
         button(foot, "Open Help", lambda: (self.destroy(), app._open_help()), icon_name="help", width=120,
                height=34).pack(side="right", padx=8)
-        if not COLORFUL:
+        if PALETTE == "Classic":
             button(foot, "Try the Colorful palette", self._try_colorful, icon_name="palette", width=200,
                    height=34).pack(side="left")
         self.after(100, self.lift)
@@ -1310,7 +1671,7 @@ class HelpWindow(ctk.CTkToplevel):
     def show(self, title, keep_scroll=False):
         self.current = title
         for t, b in self.navbtn.items():
-            b.configure(fg_color=ACCENT if t == title else "transparent",
+            b.configure(fg_color=ACCENT_FILL if t == title else "transparent",
                         text_color=WHITE if t == title else TEXT)
         self.after_idle(lambda: self._nav_into_view(title))
         for w in self.body.winfo_children():
@@ -1351,10 +1712,10 @@ class HelpWindow(ctk.CTkToplevel):
                              font=font(12), anchor="w", justify="left", wraplength=wrap - 50
                              ).pack(fill="x", padx=12, pady=10)
                 put(c, (4, 10))
-            elif kind == "roles":
+            elif kind in ("roles", "roles_pz"):
                 box = ctk.CTkFrame(self.body, fg_color="transparent")
                 box.grid_columnconfigure(1, weight=1)
-                for n, (role, line) in enumerate(HT.role_lines()):
+                for n, (role, line) in enumerate(HT.role_lines(kind == "roles_pz")):
                     img = ctk_image(icons.badge(role, 40), (20, 20)) if icons.available() else None
                     ctk.CTkLabel(box, text="" if img else role.glyph, image=img, width=24
                                  ).grid(row=n, column=0, sticky="nw", padx=(0, 8), pady=3)
@@ -1372,11 +1733,12 @@ class HelpWindow(ctk.CTkToplevel):
 class App(ctk.CTk):
     def __init__(self):
         cfg = load_settings()
-        ctk.set_appearance_mode(cfg.get("theme", "System"))     # before the window exists: no flash
+        ctk.set_appearance_mode("Dark" if NEON else cfg.get("theme", "System"))  # before the window: no flash
         super().__init__(fg_color=BG, className="ParadoxicalLauncher")  # Linux menus
         self.withdraw()                        # shown once everything is ready (the loading screen covers it)
         set_root(self)
         self.cfg = cfg
+        G.register(cfg.get("custom_games", {}))                 # the games you added (before anything asks)
         COLUMNS["cfg"], COLUMNS["save"] = cfg.setdefault("columns", {}), self.save   # dragged column widths
         self._prerender = False
         self.splash = Splash(self)
@@ -1406,6 +1768,8 @@ class App(ctk.CTk):
         self.an_progress = ""
         # playset checks: each mod's facts are kept once (FactStore), each checked playset's result too
         self.facts_store = A.FactStore(os.path.join(WORK_DIR, "facts"))
+        self.pz_store = PZ.FactStore(os.path.join(WORK_DIR, "pzfacts"))   # Project Zomboid mods' facts
+        self.g_store = GA.Store(os.path.join(WORK_DIR, "gfacts"))         # added games' mods' file hashes
         self.history = C.CheckHistory(os.path.join(WORK_DIR, "checks"), cfg.get("check_history", C.DEFAULT_KEEP))
         self.check_sig, self.checking, self.check_stop, self.overlay = None, False, None, None
         self._check_after = None
@@ -1423,16 +1787,19 @@ class App(ctk.CTk):
         except OSError:
             pass
         self._thumbs, self._wids, self._reg_cache = {}, None, None
-        self.catch_list = load_catch_list()     # workshop id -> title, waiting to be caught (kept on disk)
+        # workshop id -> title, waiting to be caught (kept on disk); collections keep their mods together:
+        # collection id -> {"title", "members": [ids in catch_list]}
+        self.catch_list, self.catch_groups = load_catch_list()
         self.dep_check = set()          # workshop ids whose required mods are being looked up
+        self.link_check = set()         # pasted links whose names (or collection contents) are being looked up
         self.thumbs_dir = os.path.join(WORK_DIR, "thumbs")
         self.shots_dir = os.path.join(WORK_DIR, "shots")        # full-size screenshots (picture viewer)
         self._installs = {}
         self._last_error = 0
         self._browse_dirty_status = False
         self.settings_win = self.help_win = None
-        self.bridge = BrowserBridge(on_event=lambda e: self.q.put(("bridge", e)),
-                                    title=f"Site check - {APP_NAME}") if BrowserBridge.available() else None
+        self.bridge = BrowserBridge(on_event=lambda e: self.q.put(("bridge", e)), title=f"Site check - {APP_NAME}",
+                                    adblock=self.cfg.get("check_adblock", True)) if BrowserBridge.available() else None
         style_trees(self)
         self._build()
         try:
@@ -1456,7 +1823,7 @@ class App(ctk.CTk):
         appbar = ctk.CTkFrame(self, fg_color=SURFACE, corner_radius=0)
         appbar.grid(row=0, column=0, sticky="ew")
         appbar.grid_columnconfigure(0, weight=1)
-        if COLORFUL:
+        if COLORFUL or NEON:
             self.ribbon = Ribbon(self)
             self.ribbon.grid(row=1, column=0, sticky="ew")
         else:
@@ -1472,7 +1839,8 @@ class App(ctk.CTk):
             ctk.CTkLabel(brand, text="", image=self._logo).pack(side="left", padx=(0, 8))
         except Exception:
             pass
-        self.name_lbl = ctk.CTkLabel(brand, text=APP_NAME, text_color=TEXT, font=font(19, "bold"))
+        self.name_lbl = ctk.CTkLabel(brand, text=brand_name(APP_NAME), text_color=ACCENT if NEON else TEXT,
+                                     font=font(19, "bold"))
         self.name_lbl.pack(side="left")
         self.ver_chip = ctk.CTkLabel(brand, text=APP_VERSION, text_color=MUTED, font=font(10, "bold"), fg_color=CARD,
                                      corner_radius=8, height=20, width=34)
@@ -1513,35 +1881,42 @@ class App(ctk.CTk):
         Tooltip(self.version_box, "The game version you play: mods made for another one get a quiet note")
         Tooltip(self.profile_menu, "The playset Play starts the game with")
         self.play_btn = ctk.CTkButton(ctl, text="Play", width=96, height=34, corner_radius=9, fg_color=PLAY,
-                                      hover_color=PLAY_HI, text_color="white", font=font(13, "bold"), command=self.play,
-                                      image=icon("play", 15, WHITE), compound="left")
+                                      hover_color=PLAY_HI, text_color=ON_PLAY, font=font(13, "bold"), command=self.play,
+                                      image=icon("play", 15, ON_PLAY), compound="left")
         self.play_btn.grid(row=0, column=6, padx=(10, 0))
         self.play_more = ctk.CTkButton(ctl, text="", width=28, height=34, corner_radius=9, fg_color=PLAY,
-                                       hover_color=PLAY_HI, command=self._play_menu, image=icon("down", 14, WHITE))
+                                       hover_color=PLAY_HI, command=self._play_menu, image=icon("down", 14, ON_PLAY))
         self.play_more.grid(row=0, column=7, padx=(2, 12))
         Tooltip(self.play_btn, "Start the game with this playset")
         Tooltip(self.play_more, "More: continue the last save, debug mode, open folders and the error log")
-        # tools that work from every tab: look through the mod folder again, ask the Workshop for updates
+        # tools that work from every tab: look through the mod folder again, ask the Workshop for updates,
+        # check the playset for conflicts. Solid and labelled like Play; on a narrow window only the icons stay.
         self.tools = {}
-        for col, (name, ic, tint, soft, tip, cmd) in enumerate((
-                ("scan", "scan", TEAL, TEAL_SOFT, "Rescan: read the mod folder again (new, changed or removed "
-                                                  "mods)", self.rescan),
-                ("updates", "update", ACCENT, ACCENT_SOFT, "Check updates: ask the Workshop which of your mods "
-                                                           "have a newer version", self.check_updates))):
-            b = ctk.CTkButton(ctl, text="", width=34, height=32, corner_radius=9, fg_color=soft, hover_color=BORDER,
-                              border_width=0, image=icon(ic, 17, tint), command=cmd)
-            b.grid(row=0, column=8 + col, padx=(0, 4))
+        for col, (name, text, ic, tip, cmd) in enumerate((
+                ("scan", "Rescan", "scan", "Rescan: read the mod folder again (new, changed or removed mods)",
+                 self.rescan),
+                ("updates", "Updates", "update", "Check updates: ask the Workshop which of your mods have a newer "
+                                                 "version", self.check_updates),
+                ("check", "Check", "conflicts", "Check: look through the playset for conflicts, missing "
+                                                "requirements and load-order problems (the Conflicts tab shows "
+                                                "what it finds)", self.check_now))):
+            fill, hover, ink = TOOL_BTN[name]
+            b = ctk.CTkButton(ctl, text=text, width=96, height=34, corner_radius=9, fg_color=fill, hover_color=hover,
+                              text_color=ink, text_color_disabled=FAINT, font=font(13, "bold"), border_width=0,
+                              image=icon(ic, 15, ink), compound="left", command=cmd)
+            b.grid(row=0, column=8 + col, padx=(0 if col else 6, 4))
             Tooltip(b, tip)
-            self.tools[name] = (b, ic, tint, soft)
-        ctk.CTkFrame(ctl, width=1, height=22, fg_color=BORDER).grid(row=0, column=10, padx=(4, 8))
+            self.tools[name] = (b, ic, text)
+        ctk.CTkFrame(ctl, width=1, height=22, fg_color=BORDER).grid(row=0, column=11, padx=(4, 8))
         self.theme_btn = button(ctl, "", self._toggle_theme, width=34, height=32, icon_name="moon",
                                 tip="Light / dark look")
-        self.theme_btn.grid(row=0, column=11, padx=(0, 4))
+        if not NEON:                            # Neon is always dark
+            self.theme_btn.grid(row=0, column=12, padx=(0, 4))
         button(ctl, "", self._open_help, width=34, height=32, icon_name="help",
-               tip="Help: how every part of the app works").grid(row=0, column=12, padx=(0, 4))
+               tip="Help: how every part of the app works").grid(row=0, column=13, padx=(0, 4))
         self.settings_btn = button(ctl, "Settings", self._open_settings, width=104, height=32, icon_name="settings",
                                    tip="Settings: download sites, accounts, games, look")
-        self.settings_btn.grid(row=0, column=13)
+        self.settings_btn.grid(row=0, column=14)
 
         bar = ctk.CTkFrame(appbar, fg_color="transparent")
         bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(8, 0))
@@ -1554,9 +1929,7 @@ class App(ctk.CTk):
                                           progress_color=ACCENT)
         self.run_bar.grid(row=0, column=2, sticky="e", padx=(0, 6))
         self.run_bar.grid_remove()
-        self.banner = Banner(self)
-        self.banner.grid(row=2, column=0, sticky="ew", padx=18, pady=(12, 0))
-        self.banner.hide()
+        self.banner = Notifier(self)            # pop-up notifications, bottom left, over the pages
 
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.grid(row=3, column=0, sticky="nsew", padx=18, pady=(12, 12))
@@ -1592,6 +1965,7 @@ class App(ctk.CTk):
         self._fill_games()
         self._fill_versions()
         self._theme_label()
+        self._game_tabs()
         self.show_tab(self.cfg.get("tab", "Browse"))
         self._compact = None
         self.after(60, lambda: self._responsive(self.winfo_width()))
@@ -1604,9 +1978,12 @@ class App(ctk.CTk):
     def _apply_level(self, level):
         for w in self.ctl_labels:
             w.grid() if level == 0 else w.grid_remove()
-        self.name_lbl.configure(text=APP_NAME if level < 2 else APP_SHORT, font=font(19 if level < 2 else 17, "bold"))
+        self.name_lbl.configure(text=brand_name(APP_NAME if level < 2 else APP_SHORT),
+                                font=font(19 if level < 2 else 17, "bold"))
+        self.name_lbl.pack(side="left") if level < 3 else self.name_lbl.pack_forget()   # 3+: the logo alone
         self.ver_chip.pack(side="left", padx=(8, 0), pady=(4, 0)) if level < 2 else self.ver_chip.pack_forget()
         self.settings_btn.configure(text="Settings" if level <= 1 else "", width=104 if level <= 1 else 34)
+        self._tools_compact(level >= 4)
         self.game_menu.configure(width=190 if level < 2 else 178)
         self.profile_menu.configure(width=180 if level < 2 else 150)
 
@@ -1616,25 +1993,25 @@ class App(ctk.CTk):
             return
         if not getattr(self, "_need", None):
             self._need = {}
-            for level in (0, 1, 2, 3):
-                self._apply_level(min(level, 2))
-                if level == 3:                        # the narrowest: also no field labels and no settings text
-                    self.settings_btn.configure(text="", width=34)
+            for level in (0, 1, 2, 3, 4):
+                self._apply_level(level)              # 4, the narrowest: the tools keep only their icons
                 self.update_idletasks()
                 self._need[level] = self.name_lbl.master.winfo_reqwidth() + self.ctl.winfo_reqwidth() + px(52)
             self._compact = None
-        level = next((lv for lv in (0, 1, 2) if self._need[lv] <= width), 3)
+        level = next((lv for lv in (0, 1, 2, 3) if self._need[lv] <= width), 4)
         if level == self._compact:
             return
         self._compact = level
-        self._apply_level(min(level, 2))
-        if level == 3:
-            self.settings_btn.configure(text="", width=34)
+        self._apply_level(level)
 
     def visible(self, name):
         return self._prerender or self.tabs.get() == name
 
     def show_tab(self, name):
+        if name == "DLC" and not self.has_dlc():
+            name = "Library"
+        if name == "Crashes":
+            self.banner.hide("crash")             # the notice led here (or you came yourself)
         self.tabs.set(name)
         if self.ribbon is not None:
             self.ribbon.set_tab(name)
@@ -1658,13 +2035,31 @@ class App(ctk.CTk):
         self.conflicts.dp.restyle()
         self.crashes.restyle()
         self.browse.restyle()
+        if self.library.view == "Panels":         # the cards' blank squares follow the theme
+            self.library.render()
         self._theme_label()
 
     def tool_busy(self, name, busy):
         """A top-bar tool is working (or can't run right now): it greys out until it's free again."""
-        b, ic, tint, soft = self.tools[name]
-        b.configure(state="disabled" if busy else "normal", fg_color=MUTED_SOFT if busy else soft,
-                    image=icon(ic, 17, FAINT if busy else tint))
+        b, ic, text = self.tools[name]
+        fill, hover, ink = TOOL_BTN[name]
+        b.configure(state="disabled" if busy else "normal", fg_color=MUTED_SOFT if busy else fill,
+                    image=icon(ic, 15, FAINT if busy else ink))
+
+    def _tools_compact(self, compact):
+        for name, (b, ic, text) in self.tools.items():
+            b.configure(text="" if compact else text, width=38 if compact else 96)
+
+    def check_now(self):
+        """The Check button: check the active playset for conflicts now and show what it found."""
+        if self.checking:
+            return
+        sig, mods = self.playset_check()
+        if sig is None:
+            self.toast("Nothing to check: no mods are on in this playset." if self.mods_loaded else
+                       "The mods are still being read.", color=MUTED)
+            return
+        self.run_check(then=lambda: self.show_tab("Conflicts"))
 
     def check_updates(self):
         if not self.mods:
@@ -1697,6 +2092,7 @@ class App(ctk.CTk):
 
     def log(self, msg):
         self.catch.log(msg)
+        write_log_file(msg)
 
     def registry(self):
         """installed.json (what this app installed, from where), read again only when the file changes."""
@@ -1738,7 +2134,12 @@ class App(ctk.CTk):
 
     # ---- the catch list (Browse adds to it; the Catch tab shows it)
     def catch_list_changed(self):
-        save_catch_list(self.catch_list)
+        for cid in list(self.catch_groups):              # members that left the list leave their collection too
+            g = self.catch_groups[cid]
+            g["members"] = [m for m in g["members"] if m in self.catch_list]
+            if not g["members"]:
+                del self.catch_groups[cid]
+        save_catch_list(self.catch_list, self.catch_groups)
         self.browse._render_list()
         self.browse.refresh_status()
         self.catch.render_list()
@@ -1757,7 +2158,7 @@ class App(ctk.CTk):
             return
         for wid in ids:
             self.catch_list.setdefault(wid, self.catch_list.get(wid) or self.browse_title(wid) or f"Workshop item {wid}")
-        self.dep_check |= set(ids)
+        self.link_check |= set(ids)
         self.catch_list_changed()
         self.toast(f"Added {len(ids)} link{'s' if len(ids) != 1 else ''} to the catch list. Press Download all "
                    "when you're ready.", color=ACCENT)
@@ -1776,15 +2177,28 @@ class App(ctk.CTk):
         threading.Thread(target=work, daemon=True).start()
 
     def _links_resolved(self, ids, names, kids):
-        self.dep_check -= set(ids)
+        self.link_check -= set(ids)
         for wid in ids:
             if wid not in self.catch_list:
                 continue                               # removed meanwhile
-            if kids.get(wid):                          # a collection: its mods take its place
-                self.catch_list.pop(wid, None)
+            if kids.get(wid):                          # a collection: one entry holding its mods (each removable)
+                pos = list(self.catch_list).index(wid)
+                order = list(self.catch_list.items())
+                del order[pos]
+                taken = {m for g in self.catch_groups.values() for m in g["members"]}
+                members = []
                 for c in kids[wid]:
-                    self.catch_list.setdefault(c, names.get(c) or f"Workshop item {c}")
-                self.log(f"Collection \"{names.get(wid) or wid}\": {len(kids[wid])} mods added to the catch list.")
+                    if c not in self.catch_list and c not in members:
+                        order.insert(pos + len(members), (c, names.get(c) or f"Workshop item {c}"))
+                        members.append(c)
+                    elif c in self.catch_list and c not in taken and c not in members:
+                        members.append(c)              # was loose on the list: now listed under its collection
+                self.catch_list.clear()
+                self.catch_list.update(order)
+                if members:
+                    self.catch_groups[wid] = {"title": names.get(wid) or f"Collection {wid}", "members": members}
+                self.log(f"Collection \"{names.get(wid) or wid}\": {len(kids[wid])} mods added to the catch list "
+                         "(open it there to leave some out).")
             elif names.get(wid):
                 self.catch_list[wid] = names[wid]
         self.catch_list_changed()
@@ -1806,9 +2220,16 @@ class App(ctk.CTk):
         return jobs
 
     def remove_from_catch_list(self, ids):
+        """ids may include collection ids: those take all their mods with them."""
         for wid in ids:
+            g = self.catch_groups.pop(wid, None)
+            for m in (g or {}).get("members", []):
+                self.catch_list.pop(m, None)
             self.catch_list.pop(wid, None)
         self.catch_list_changed()
+
+    def group_of(self, wid):
+        return next((cid for cid, g in self.catch_groups.items() if wid in g["members"]), None)
 
     def catch_from_list(self, ids=None):
         """Download mods from the catch list (all of them by default). They stay listed until installed."""
@@ -1819,7 +2240,9 @@ class App(ctk.CTk):
     def list_state(self, wid):
         """(status text, tree tag) of a catch-list mod."""
         if wid in self.dep_check:
-            return "Checking...", "muted"
+            return self.dep_progress_text(), "muted"
+        if wid in self.link_check:
+            return "Looking up...", "muted"
         st = self.dl_state.get(wid)
         if st and st[0] == "Working":
             return (f"↓ {int(st[1] * 100)}%" if st[1] is not None else "↓ Working"), "update"
@@ -1853,62 +2276,125 @@ class App(ctk.CTk):
             return
         self._catch_now(ids, show_catch)
 
+    DEP_WORKERS = 8           # Workshop pages read at the same time while looking for required mods
+    DEP_BUDGET = 75           # seconds: past this the check stops and downloading starts with what's known
+
     def _check_deps(self, ids, show_catch):
+        """Look up the mods these mods need (three levels deep), several pages at a time, never longer than
+        DEP_BUDGET seconds. Every check ends with a "deps" event (even when something fails), so mods never
+        stay on "Checking..."."""
         token = getattr(self, "_dep_token", 0) + 1
         self._dep_token = token
+        ids = [i for i in ids if i not in self.dep_check]          # already being checked by another press
+        if not ids:
+            return
         self.dep_check |= set(ids)
+        self.dep_progress = getattr(self, "dep_progress", {})
+        self.dep_progress[token] = (0, len(ids))
         self.catch.refresh_list()
         have = dict(self.installed_wids())
         reg = self.registry()
         mine = {}
         for wid, m in have.items():
             mine[wid] = (reg.get(wid, {}) or {}).get("steam_updated") or int(m.installed_at or 0)
+        stop = self.dep_stop = getattr(self, "dep_stop", None) or threading.Event()
+        stop.clear()
 
         def work():
+            from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
             from app.online import net as N
             from app.online import workshop as W
-            net = N.Net()
-            need, names, seen, frontier = {}, {}, set(ids), list(ids)
-            for _ in range(3):                         # mods needed by the needed mods, three levels deep
-                nxt = []
-                for wid in frontier:
-                    try:
-                        req = W.details(net, wid).required
-                    except Exception:
-                        req = []
-                    for rid, name in req:
-                        names[rid] = name
-                        if rid not in seen:
-                            seen.add(rid)
-                            nxt.append(rid)
-                            need.setdefault(rid, wid)
-                frontier = nxt
-                if not frontier:
-                    break
-            info = {}
-            if need:
+            out, note = [], ""
+            try:
+                net = N.Net(stop=stop)
+                need, names, seen, frontier = {}, {}, set(ids), list(ids)
+                deadline = time.time() + self.DEP_BUDGET
+                done_n, total_n, unread = 0, len(ids), 0
+                pool = ThreadPoolExecutor(max_workers=self.DEP_WORKERS, thread_name_prefix="deps")
                 try:
-                    info = S.steam_details(net, list(need))
-                except Exception:
-                    info = {}
-            out = []
-            for rid, by in need.items():
-                d = info.get(rid) or {}
-                title = d.get("title") or names.get(rid) or rid
-                if rid in have:
-                    upd = int(d.get("time_updated", 0) or 0)
-                    if upd and mine.get(rid) and upd > mine[rid] + U.SLACK:
-                        out.append((rid, title, "update", by))
-                else:
-                    out.append((rid, title, "missing", by))
-            self.q.put(("deps", token, ids, out, show_catch))
+                    for _ in range(3):                         # mods needed by the needed mods, three levels deep
+                        nxt = []
+                        futs = {pool.submit(W.required_of, net, wid): wid for wid in frontier}
+                        pending = set(futs)
+                        last = 0.0
+                        while pending:
+                            left = deadline - time.time()
+                            if left <= 0 or stop.is_set():
+                                break
+                            fin, pending = wait(pending, timeout=min(1.0, left), return_when=FIRST_COMPLETED)
+                            for f in fin:
+                                done_n += 1
+                                try:
+                                    req = f.result()
+                                except Exception:
+                                    req = None
+                                if req is None:
+                                    unread += 1
+                                    continue
+                                for rid, name in req:
+                                    names[rid] = name
+                                    if rid not in seen:
+                                        seen.add(rid)
+                                        nxt.append(rid)
+                                        need.setdefault(rid, futs[f])
+                            if time.time() - last > 0.4:
+                                last = time.time()
+                                self.q.put(("dep_progress", token, done_n, total_n))
+                        if pending:                            # out of time (or stopped): go with what's known
+                            for f in pending:
+                                f.cancel()
+                            note = (f"Looking for required mods took too long; checked {done_n} of {total_n} "
+                                    "pages, downloading without waiting for the rest.")
+                            break
+                        frontier = nxt
+                        total_n += len(nxt)
+                        if not frontier:
+                            break
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                if unread and not note:
+                    note = f"{unread} Workshop page(s) couldn't be read while looking for required mods."
+                info = {}
+                if need and not stop.is_set():
+                    try:
+                        info = S.steam_details(net, list(need))
+                    except Exception:
+                        info = {}
+                for rid, by in need.items():
+                    d = info.get(rid) or {}
+                    title = d.get("title") or names.get(rid) or rid
+                    if rid in have:
+                        upd = int(d.get("time_updated", 0) or 0)
+                        if upd and mine.get(rid) and upd > mine[rid] + U.SLACK:
+                            out.append((rid, title, "update", by))
+                    else:
+                        out.append((rid, title, "missing", by))
+            except Exception as e:
+                note = f"Looking for required mods failed ({type(e).__name__}); downloading anyway."
+            finally:
+                self.q.put(("deps", token, ids, out, show_catch, note))
         threading.Thread(target=work, daemon=True).start()
 
-    def _deps_found(self, token, ids, needed, show_catch):
-        if token != getattr(self, "_dep_token", 0):
-            return
+    def _dep_progress(self, token, done, total):
+        if token in getattr(self, "dep_progress", {}):
+            self.dep_progress[token] = (done, total)
+            self.catch.refresh_list()
+
+    def dep_progress_text(self, short=True):
+        """Rows say "Checking..."; the catch list's header says how far the check is ("checking 12/90")."""
+        p = [v for v in getattr(self, "dep_progress", {}).values()]
+        if short or not p:
+            return "Checking..."
+        done, total = sum(d for d, _ in p), sum(t for _, t in p)
+        return f"checking {min(done, total)}/{total}" if total else "checking..."
+
+    def _deps_found(self, token, ids, needed, show_catch, note=""):
+        """Always clears these mods' "Checking..." (even for an older press), then downloads them."""
         self.dep_check -= set(ids)
+        getattr(self, "dep_progress", {}).pop(token, None)
         self.catch.refresh_list()
+        if note:
+            self.log(note)
         if not needed:
             self._catch_now(ids, show_catch)
             return
@@ -2092,7 +2578,44 @@ class App(ctk.CTk):
     # a combination checked before loads it at once. Checks run when you ask (Check now), before playing
     # when the playset changed since its last check (you're asked), and at start if Settings say so.
     def _van(self):
+        if self.is_generic():
+            return GA.NO_GAME
+        if self.is_pz():
+            return PZ.vanilla_for(self.game_install(), WORK_DIR, Z.game_version(self.user_dir()))
         return A.vanilla_for(self.game_install(), WORK_DIR)
+
+    # ---- the kind of game (Paradox / Project Zomboid) decides how mods are read and checked
+    def is_pz(self):
+        return is_zomboid(self.game())
+
+    def is_generic(self):
+        """A game you added (analysis/generic.py: files only)."""
+        return is_generic(self.game())
+
+    def checker(self):
+        """The checker for this game: analysis (Paradox), analysis.pz (Project Zomboid), analysis.generic."""
+        return GA if self.is_generic() else (PZ if self.is_pz() else A)
+
+    def store(self):
+        return self.g_store if self.is_generic() else (self.pz_store if self.is_pz() else self.facts_store)
+
+    def user_dir(self):
+        md = self.mod_dir()
+        return LA.data_dir_of(md) if md else ""
+
+    def has_dlc(self):
+        g = self.game()
+        return bool(g) and D.supported(g)
+
+    def _game_tabs(self):
+        """Tabs that only some games have (DLC: Paradox games with dlc_load.json; Crashes: games whose crashes
+        the app can read)."""
+        on = self.has_dlc()
+        self.tabs.set_visible("DLC", on)
+        crashes = not self.is_generic()
+        self.tabs.set_visible("Crashes", crashes)
+        if (not on and self.tabs.get() == "DLC") or (not crashes and self.tabs.get() == "Crashes"):
+            self.show_tab("Library")
 
     def playset_check(self):
         """(fingerprint, mods) of a check of the active playset, or (None, []) when there's nothing to check.
@@ -2166,11 +2689,12 @@ class App(ctk.CTk):
         reg = self.registry()
         wids = {m.key: U.workshop_id(m, reg) for m in mods}
         van = self._van()
+        store = self.store()
 
         def work():
             try:
                 van.knowledge()
-                an = self.history.load(sig, by_key, self.facts_store, van, wids)
+                an = self.history.load(sig, by_key, store, van, wids)
                 self.q.put(("check_loaded", token, sig, an))
             except Exception:
                 error_log(APP_DIR, traceback.format_exc())
@@ -2197,7 +2721,7 @@ class App(ctk.CTk):
                 then()
             return
         van = self._van()
-        store = self.facts_store
+        store = self.store()
         known = sum(1 for m in mods if store.has(m, van))
         todo = len(mods) - known
         sub = (f"Playset \"{self.playsets.name}\": {len(mods)} mods. " +
@@ -2206,6 +2730,7 @@ class App(ctk.CTk):
                 if not todo else "Each mod is read once; next time only new or changed mods are."))
         self.checking = True
         self.analyzing = True
+        self.tool_busy("check", True)
         self.check_stop = threading.Event()
         if overlay:
             self.overlay = CheckOverlay(self, "Checking your playset" if reason != "play" else
@@ -2218,6 +2743,8 @@ class App(ctk.CTk):
         hints = self.cfg.get("workshop_hints", True)
         stop = self.check_stop
         name, game = self.playsets.name, self.game()
+        checker = self.checker()
+        gv_full = Z.game_version(self.user_dir()) if self.is_pz() else ""
         self._tab_info()
 
         def work():
@@ -2232,8 +2759,8 @@ class App(ctk.CTk):
                 except Exception:
                     error_log(APP_DIR, traceback.format_exc())
                 used_meta = meta if hints else {}
-                an = A.analyze(mods, game_dir, used_meta, wids, cache_dir=WORK_DIR, stop=stop,
-                               store=self.facts_store,
+                an = checker.analyze(mods, game_dir, used_meta, wids, cache_dir=WORK_DIR, stop=stop,
+                               store=store, game_version=gv_full,
                                progress=lambda txt, p: self.q.put(("check_progress", token, txt, p)))
                 if stop.is_set():
                     self.q.put(("check_done", token, sig, None, "cancelled", then))
@@ -2267,6 +2794,7 @@ class App(ctk.CTk):
         if token != self.an_token:
             return
         self.checking = self.analyzing = False
+        self.tool_busy("check", False)
         if self.overlay is not None:
             self.overlay.close()
             self.overlay = None
@@ -2353,14 +2881,10 @@ class App(ctk.CTk):
         self.playsets.render_order()
 
     def toast(self, msg, color=OK, action=None):
+        """A short pop-up (bottom left) that hides by itself; an action keeps it a little longer."""
         self.log(msg)
-        if action:
-            self.banner.show(msg, kind="toast", color=color, actions=[action])
-        else:
-            self.banner.show(msg, kind="toast", color=color)
-        self._toast_n = getattr(self, "_toast_n", 0) + 1
-        n = self._toast_n
-        self.after(6500, lambda: self.banner.hide("toast") if n == self._toast_n else None)
+        self.banner.show(msg, kind="toast", color=color, actions=[action] if action else (),
+                         timeout=10 if action else 6.5)
 
     def mod_dir(self):
         return (self.cfg.get("mod_dir") or "").strip()
@@ -2491,8 +3015,11 @@ class App(ctk.CTk):
         self.toast("Role set." if rid else "Back to the automatic role.", color=MUTED)
 
     def launcher_playsets(self):
-        """The official Paradox launcher's playsets for this game (read-only, re-read when the file changes)."""
+        """The official Paradox launcher's playsets for this game (read-only, re-read when the file changes).
+        Project Zomboid: the game's own mod lists (presets, saves, servers)."""
         md = self.mod_dir()
+        if self.is_pz():
+            return self.pz_lists()
         db = os.path.join(LA.data_dir_of(md), "launcher-v2.sqlite") if md else ""
         try:
             mt = os.path.getmtime(db) if db else 0
@@ -2510,6 +3037,28 @@ class App(ctk.CTk):
         self._lp_cache = ((db, mt), got)
         return got
 
+    def pz_lists(self):
+        """Project Zomboid's own mod lists: [{"name", "source", "active", "mods": [(id, on)], "path"}]."""
+        ud = self.user_dir()
+        if not ud:
+            return []
+        out = []
+        cur = Z.read_active(Z.default_txt(ud))[0]
+        if cur:
+            out.append({"name": "Main menu (default.txt)", "source": "Game", "active": True,
+                        "mods": [(i, True) for i in cur], "path": Z.default_txt(ud)})
+        for p in Z.read_presets(ud):
+            out.append({"name": p["name"], "source": "Game preset", "active": False,
+                        "mods": [(i, True) for i in p["mods"]], "path": ""})
+        for s in Z.saves(ud)[:30]:
+            if s["mods"]:
+                out.append({"name": f"{s['mode']} / {s['name']}", "source": "Save", "active": False,
+                            "mods": [(i, True) for i in s["mods"]], "path": os.path.join(s["path"], "mods.txt")})
+        for s in Z.servers(ud):
+            out.append({"name": s["name"], "source": "Server", "active": False,
+                        "mods": [(i, True) for i in s["mods"]], "path": s["path"]})
+        return out
+
     def open_mod_dir(self):
         d = self.mod_dir() or self.cfg["other_dir"]
         os.makedirs(d, exist_ok=True)
@@ -2521,10 +3070,14 @@ class App(ctk.CTk):
         cur = self.game()
         if cur and cur not in names:
             names.append(cur)
-        self.game_menu.configure(values=names + [OTHER_FOLDER])
+        self.game_menu.configure(values=names + [ADD_GAME, OTHER_FOLDER])
         self.game_menu.set(cur or (os.path.basename(self.mod_dir()) if self.mod_dir() else "Choose..."))
 
     def _pick_game(self, name):
+        if name == ADD_GAME:
+            self._fill_games()
+            AddGameDialog(self, self._game_added)
+            return
         if name == OTHER_FOLDER:
             d = filedialog.askdirectory(title="Choose a mod folder (" + DATA_HINT.split(" (")[0] + ("\\mod)" if IS_WIN else "/mod)"),
                                         initialdir=self.mod_dir() or installer.documents_dir())
@@ -2536,6 +3089,16 @@ class App(ctk.CTk):
         for g, path in self.detected:
             if g == name:
                 self.set_mod_dir(path)
+
+    def _game_added(self, name, appid, mod_dir):
+        """A game added with Add a game: remembered in settings.json, known everywhere, then picked."""
+        games = self.cfg.setdefault("custom_games", {})
+        games[name] = {**games.get(name, {}), "appid": str(appid), "mod_dir": os.path.normpath(mod_dir)}
+        G.register(games)
+        self.detected = installer.detect_mod_dirs()
+        self.save()
+        self.log(f"Added {name} (Steam app {appid}); its mods go in {mod_dir}.")
+        self.set_mod_dir(os.path.normpath(mod_dir))
 
     def ask_steam_owned(self, game):
         """First time a game is picked: does the user own it on Steam? (Steam is skipped for it if not)"""
@@ -2553,6 +3116,23 @@ class App(ctk.CTk):
         if d == self.mod_dir():
             self._fill_games()
             return
+        if self.mod_dir():                     # switching games: start the app again, straight into the new one
+            new = installer.game_of_mod_dir(d) or os.path.basename(d)
+            if self.engine or self.checking:
+                messagebox.showinfo(APP_NAME, f"Switching to {new} restarts the app. "
+                                    + ("Downloads are running: pause or cancel them first."
+                                       if self.engine else "Wait for the playset check to finish first."),
+                                    parent=self)
+                self._fill_games()
+                return
+            if not messagebox.askyesno(APP_NAME, f"Switch to {new}?\n\nThe app restarts and opens with {new}. "
+                                                 "Your catch list and settings stay as they are.", parent=self):
+                self._fill_games()
+                return
+            self.cfg["mod_dir"] = d
+            self.save()
+            self.restart()
+            return
         self.cfg["mod_dir"] = d
         self.save()
         self._fill_games()
@@ -2560,7 +3140,8 @@ class App(ctk.CTk):
         self.mods, self.mods_loaded, self.updates, self.checked_at = [], False, {}, 0
         self.analysis, self.an_sig, self.check_sig = None, None, None
         self.ask_steam_owned(self.game())
-        if self.cfg.get("tab") == "DLC":
+        self._game_tabs()
+        if self.cfg.get("tab") == "DLC" and self.has_dlc():
             self.dlc.on_show()
         self.catch.draw_chain_strip()
         self.browse.game_changed()
@@ -2571,6 +3152,12 @@ class App(ctk.CTk):
         vals = V.versions_for(game) or [""]
         self.version_box.configure(values=vals)
         cur = self.cfg.get("game_versions", {}).get(os.path.normcase(self.mod_dir()), "")
+        if self.is_pz():                       # the game writes its version into Zomboid\version.txt
+            v = Z.short_version(Z.game_version(self.user_dir()))
+            if v and v != cur:
+                cur = v
+                self.cfg.setdefault("game_versions", {})[os.path.normcase(self.mod_dir())] = cur
+                self.save()
         if not cur and game:
             inst = self.game_install()
             cur = ".".join(LA.installed_version(inst).split(".")[:2]) if inst else ""
@@ -2653,7 +3240,8 @@ class App(ctk.CTk):
         self.browse.installed_changed()
         self.refresh_check(delay=10)
         self.fetch_pictures()
-        threading.Thread(target=lambda: (modscan.save_hashes(HASHES_FILE), self.facts_store.prune(list(self.mods))),
+        store = self.store()
+        threading.Thread(target=lambda: (modscan.save_hashes(HASHES_FILE), store.prune(list(self.mods))),
                          daemon=True).start()
         self._tab_info()
 
@@ -2663,9 +3251,12 @@ class App(ctk.CTk):
                     activeforeground="white", selectcolor=pick(TEXT))
         self._v_cont = tk.BooleanVar(value=self.cfg.get("play_continue", False))
         self._v_dbg = tk.BooleanVar(value=self.cfg.get("play_debug", False))
-        m.add_checkbutton(label="Continue the last save", variable=self._v_cont,
+        pz = self.is_pz()
+        m.add_checkbutton(label="Also put the playset on my last save (its own mod list)" if pz else
+                          "Continue the last save", variable=self._v_cont,
                           command=lambda: self._set_play("play_continue", self._v_cont.get()))
-        m.add_checkbutton(label="Debug mode (console, error log)", variable=self._v_dbg,
+        m.add_checkbutton(label="Debug mode (-debug: debug menus, more logging)" if pz else
+                          "Debug mode (console, error log)", variable=self._v_dbg,
                           command=lambda: self._set_play("play_debug", self._v_dbg.get()))
         m.add_separator()
         m.add_command(label="Only set the mod list (don't start the game)", command=lambda: self.play(start=False))
@@ -2680,6 +3271,8 @@ class App(ctk.CTk):
 
     def _open_error_log(self):
         p = os.path.join(LA.data_dir_of(self.mod_dir()), "logs", "error.log") if self.mod_dir() else ""
+        if self.is_pz():
+            p = os.path.join(self.user_dir(), "console.txt")
         if p and os.path.isfile(p):
             open_folder(p)
         else:
@@ -2687,7 +3280,7 @@ class App(ctk.CTk):
 
     def _ask_install(self, game):
         messagebox.showinfo(APP_NAME, f"Where is {game} installed?\n\nIt wasn't found in Steam's or GOG's "
-                                      "records. Pick the game's install folder (the one with the 'launcher' or "
+                                      "records. Pick the game's install folder (for Paradox games the one with the 'launcher' or "
                                       "'binaries' folder).", parent=self)
         d = filedialog.askdirectory(parent=self, title=f"{game} install folder")
         if not d:
@@ -2705,6 +3298,9 @@ class App(ctk.CTk):
         if not md or not game:
             messagebox.showinfo(APP_NAME, "Pick your game at the top first.", parent=self)
             return
+        if self.is_generic():
+            self._play_generic(game, start)
+            return
         if not LA.game_info(game).get("load"):
             messagebox.showinfo(APP_NAME, f"Starting {game} with a playset isn't supported.", parent=self)
             return
@@ -2716,7 +3312,7 @@ class App(ctk.CTk):
             # the playset changed since its last check: ask (never twice for the same playset)
             sig, mods = self.playset_check()
             van = self._van()
-            todo = sum(1 for m in mods if not self.facts_store.has(m, van))
+            todo = sum(1 for m in mods if not self.store().has(m, van))
             new, changed = self.check_gap()
             parts = ([f"{new} mod{'s' if new != 1 else ''} added"] if new else []) + \
                 ([f"{changed} updated"] if changed else [])
@@ -2743,9 +3339,16 @@ class App(ctk.CTk):
             if i.severity == "critical":
                 issues.append(f"{i.title}.")
         gv = self.game_version()
-        off = [have[k].name for k in keys if V.compatible(have[k].supported, gv) is False]
-        if off:
-            issues.append(f"{len(off)} mod(s) were made for another game version (they usually still work).")
+        if self.is_pz():
+            full = Z.game_version(self.user_dir()) or gv
+            off = [have[k].name for k in keys if Z.availability(have[k], full)]
+            if off:
+                issues.append(f"{len(off)} mod(s) won't load in this game version (Build 41 mods or outside their "
+                              f"version range): {', '.join(off[:3])}{'...' if len(off) > 3 else ''}.")
+        else:
+            off = [have[k].name for k in keys if V.compatible(have[k].supported, gv) is False]
+            if off:
+                issues.append(f"{len(off)} mod(s) were made for another game version (they usually still work).")
         if self.running():
             issues.append("Downloads are still running; mods that finish later join the next start.")
         if issues and start and not messagebox.askyesno(APP_NAME, f"Start {game} with \"{ps.name}\"?\n\n"
@@ -2757,19 +3360,31 @@ class App(ctk.CTk):
             inst = self._ask_install(game)
             if not inst:
                 return
+        save_note = ""
         try:
             exe, args, ver, plat = LA.game_exe(game, inst) if start else ("", [], "", "")
-            LA.write_load_file(game, LA.data_dir_of(md), keys, os.path.join(WORK_DIR, "backups"))
+            if self.is_pz():
+                save_note = self._pz_write(keys, have)
+                if save_note is None:
+                    return
+            else:
+                LA.write_load_file(game, LA.data_dir_of(md), keys, os.path.join(WORK_DIR, "backups"))
             if D.supported(game):              # the DLC tab's choice, in case another launcher changed it
                 D.write_disabled(game, LA.data_dir_of(md), self.dlc_off(game))
-        except LA.LauncherError as e:
+        except (LA.LauncherError, OSError) as e:
             messagebox.showwarning(APP_NAME, str(e), parent=self)
             return
         if not start:
-            self.toast(f"The game will load \"{ps.name}\" ({len(keys)} mods) next time it starts.")
+            self.toast(f"The game will load \"{ps.name}\" ({len(keys)} mods) next time it starts.{save_note}")
             return
-        extra = (["-continuelastsave"] if self.cfg.get("play_continue") else []) + \
-                (["-debug_mode"] if self.cfg.get("play_debug") else [])
+        if self.is_pz():
+            extra = ["-debug"] if self.cfg.get("play_debug") else []
+        else:
+            extra = (["-continuelastsave"] if self.cfg.get("play_continue") else []) + \
+                    (["-debug_mode"] if self.cfg.get("play_debug") else [])
+        extra = LA.launch_args(game, extra, self.cfg.get("launch_options", {}).get(game, ""))
+        if extra:
+            self.log(f"Starting {game} with: {' '.join(extra)}")
         try:
             proc = LA.start_game(exe, args, extra, appid=LA.game_info(game).get("appid", ""))
         except LA.LauncherError as e:
@@ -2777,7 +3392,7 @@ class App(ctk.CTk):
             return
         n_off = len(self.dlc_off(game)) if D.supported(game) else 0
         self.toast(f"Starting {game} with \"{ps.name}\" ({len(keys)} mods" +
-                   (f", {n_off} DLC off" if n_off else "") + ").")
+                   (f", {n_off} DLC off" if n_off else "") + ")." + save_note)
 
         def watch():
             t0 = time.time()
@@ -2791,6 +3406,71 @@ class App(ctk.CTk):
                 self.q.put(("play_failed", "The game closed right away. Steam isn't running, and Steam copies "
                                            "of the game need it."))
         threading.Thread(target=watch, daemon=True).start()
+
+    def _play_generic(self, game, start):
+        """A game you added reads its mod folder itself (most load every mod there; some want mods turned on in
+        their own menu too), so Play just starts it: its program when you picked one, else through Steam."""
+        if not start:
+            self.toast(f"{game} reads its mod folder itself: there's no mod list to write for it.")
+            return
+        g = self.cfg.setdefault("custom_games", {}).setdefault(game, {})
+        info = LA.game_info(game)
+        exe = g.get("exe", "")
+        opts = LA.split_options(self.cfg.get("launch_options", {}).get(game, ""))
+        if not (exe and os.path.isfile(exe)):
+            inst = self.game_install()
+            cand = LA.biggest_exe(inst) if inst else ""
+            owned = self.cfg.get("steam_owned", {}).get(game) is not False
+            if info.get("appid") and owned and (LA.on_steam(game) or not cand):
+                try:
+                    LA.open_steam_run(info["appid"], opts)
+                    self.toast(f"Asking Steam to start {game}.")
+                except LA.LauncherError as e:
+                    messagebox.showwarning(APP_NAME, str(e), parent=self)
+                return
+            exe = cand or filedialog.askopenfilename(
+                title=f"Choose {game}'s program", parent=self,
+                filetypes=[("Programs", "*.exe" if IS_WIN else "*"), ("All files", "*")])
+            if not exe:
+                return
+            g["exe"] = os.path.normpath(exe)
+            G.register(self.cfg["custom_games"])
+            self.save()
+        if opts:
+            self.log(f"Starting {game} with: {' '.join(opts)}")
+        try:
+            LA.start_game(exe, [], opts, appid=info.get("appid", ""))
+        except LA.LauncherError as e:
+            messagebox.showwarning(APP_NAME, str(e), parent=self)
+            return
+        self.toast(f"Starting {game}.")
+
+    def _pz_write(self, keys, have):
+        """Project Zomboid: the playset into mods\\default.txt (main menu and new games), maps in order, and,
+        when asked, into the last save's mods.txt (a save loads its own list). Backups first. Returns a note
+        for the toast, or None when the player cancelled."""
+        ud = self.user_dir()
+        backups = os.path.join(WORK_DIR, "backups")
+        ids = list(dict.fromkeys(getattr(have[k], "mod_id", k) for k in keys))
+        maps = [mp for k in keys for mp in getattr(have[k], "maps", [])]
+        path = Z.default_txt(ud)
+        Z.write_active(path, ids, Z.map_order(maps, Z.read_active(path)[1]), backups)
+        Z.clear_loaded_txt(ud, backups)
+        if not self.cfg.get("play_continue"):
+            return ""
+        s = Z.latest_save(ud)
+        if s is None:
+            return " (no save to continue yet: it's for new games)"
+        gone = [i for i in s["mods"] if i not in ids]
+        if gone and not messagebox.askyesno(
+                APP_NAME, f"Your last save \"{s['mode']} / {s['name']}\" uses {len(gone)} mod(s) this playset "
+                          f"doesn't have ({', '.join(gone[:5])}{'...' if len(gone) > 5 else ''}).\n\nRemoving mods "
+                          "from a running save can break it (items, buildings or vehicles from them vanish). A "
+                          "backup of its mod list is made either way.\n\nPut the playset on that save anyway?",
+                parent=self):
+            return " (your last save keeps its own mods)"
+        Z.write_active(os.path.join(s["path"], "mods.txt"), ids, Z.map_order(maps, s["maps"]), backups)
+        return f" Your last save ({s['name']}) uses it too."
 
     def _play_choice(self, choice, start):
         if choice == "check":
@@ -3009,6 +3689,7 @@ class App(ctk.CTk):
             "check_loaded": self._check_loaded,
             "check_progress": self._check_progress,
             "check_done": self._check_done,
+            "call": lambda fn: fn(),                 # work finished in a thread: run its result here
             "thumbs": lambda: self._thumbs_ready(),
             "ws_page": lambda *a: self.browse.page_loaded(*a),
             "ws_thumb": lambda *a: self.browse.thumb_ready(*a),
@@ -3018,6 +3699,7 @@ class App(ctk.CTk):
                                                         kind="play"),
             "finished": self._finished,
             "deps": self._deps_found,
+            "dep_progress": self._dep_progress,
             "links_resolved": self._links_resolved,
             "compat": lambda *a: self.conflicts.compat_found(*a),
             "storage": self._storage_measured,
@@ -3059,6 +3741,10 @@ class App(ctk.CTk):
         elif e.get("event") == "verified":
             self.banner.hide("check")
             self.log(f"{e.get('host')}: check passed, continuing.")
+        elif e.get("event") == "verify_missed":
+            self.banner.hide("check")
+            self.log(f"{e.get('host')}: the human check wasn't ticked in time; that mod gets another try at the "
+                     "end of the run.")
 
     # ================================================================ startup / settings / theme
     def _welcomed(self):
@@ -3267,6 +3953,8 @@ class App(ctk.CTk):
             print("restart failed:", e)
 
     def _toggle_theme(self):
+        if NEON:
+            return
         new = "Light" if ctk.get_appearance_mode() == "Dark" else "Dark"
         self.cfg["theme"] = new
         self.save()
@@ -3297,7 +3985,7 @@ class App(ctk.CTk):
         dirs_changed = cfg.get("game_dirs") != self.cfg.get("game_dirs")
         self.cfg = cfg
         self.save()
-        ctk.set_appearance_mode(cfg.get("theme", "System"))
+        ctk.set_appearance_mode("Dark" if NEON else cfg.get("theme", "System"))
         self._restyle()
         self.catch.draw_chain_strip()
         self.catch.update_workers_warn()
@@ -3305,6 +3993,11 @@ class App(ctk.CTk):
             self._installs.clear()
             self._fill_versions()
         self.history.set_keep(cfg.get("check_history", C.DEFAULT_KEEP))
+        if self.bridge:
+            self.bridge.adblock = cfg.get("check_adblock", True)       # used by the next check window
+        G.register(cfg.get("custom_games", {}))
+        self.detected = installer.detect_mod_dirs()
+        self._fill_games()
         if hints_changed or dirs_changed:
             self.refresh_check()
         elif older_changed:

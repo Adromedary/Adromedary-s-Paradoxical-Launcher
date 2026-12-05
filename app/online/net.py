@@ -48,12 +48,19 @@ class Interrupted(SourceError):
 
 
 class ChallengeError(SourceError):
-    """A site answered with a Cloudflare human check that was not passed."""
+    """A site answered with a Cloudflare human check that was not passed. final=True: the site has failed
+    its check too many times in a row, so it is left alone for the rest of this run."""
 
-    def __init__(self, host, detail=""):
-        self.host = host
+    def __init__(self, host, detail="", final=False):
+        self.host, self.final = host, final
         super().__init__(f"{host} is showing a 'verify you are human' check"
                          + (f" ({detail})" if detail else ""))
+
+
+# After a human check isn't passed, that site waits this long before the next try (1st, 2nd... failure in a
+# row). The run keeps going meanwhile (other sites, other mods); a passed check resets the count. After the
+# last step the site is left for the rest of the run, and its mods can be retried later.
+CHECK_COOLDOWNS = (45, 90, 180, 300, 600, 600)
 
 
 class Resp:
@@ -66,6 +73,10 @@ class Resp:
 
     def json(self):
         return json.loads(self.content)
+
+
+def url_of(res):
+    return res.get("url") or ""
 
 
 def is_challenge(resp):
@@ -82,7 +93,7 @@ class Net:
         self._next = {}                 # host -> earliest time the next request may start
         self.bridge = bridge            # BrowserBridge or None
         self.browser_hosts = set()      # hosts whose pages now go through the check window
-        self.failed_hosts = {}          # host -> reason: the human check was not passed this run
+        self.failed_hosts = {}          # host -> {"n": failures in a row, "until": time, "reason", "final"}
         self.stop = stop or threading.Event()
         self.log = log or (lambda m: None)
         self.verify_timeout = verify_timeout
@@ -135,51 +146,85 @@ class Net:
         except urllib.error.HTTPError as e:
             return Resp(e.code, e.read() or b"", {k.lower(): v for k, v in e.headers.items()}, url)
 
-    def _via_browser(self, method, url, data, allow_redirects):
-        host = urllib.parse.urlsplit(url).netloc
-        if host in self.failed_hosts:            # another thread already waited for this check
-            raise ChallengeError(host, self.failed_hosts[host])
-        if not allow_redirects:
-            raise SourceError(f"{host} needs the check window, which can't do this step")
+    # ---------------------------------------------------------------- failed checks: wait, don't give up
+    def check_state(self, host):
+        with self._lock:
+            return dict(self.failed_hosts.get(host) or {})
+
+    def _check_gate(self, host):
+        """Before a check-window request: wait out the cooldown after a failed check (the run isn't broken,
+        this site just rests a while). Raises only when the site has been given up for this run."""
+        said = False
+        while True:
+            st = self.check_state(host)
+            if not st:
+                return
+            if st.get("final"):
+                raise ChallengeError(host, st.get("reason", "not completed"), final=True)
+            left = st.get("until", 0) - time.time()
+            if left <= 0:
+                return
+            if not said:
+                said = True
+                self.log(f"{host}: waiting {int(left)}s before trying its human check again.")
+            self._sleep(min(left, 2.0))
+
+    def _check_failed(self, host, reason):
+        with self._lock:
+            st = self.failed_hosts.setdefault(host, {"n": 0})
+            st["n"] += 1
+            st["reason"] = reason
+            if st["n"] > len(CHECK_COOLDOWNS):
+                st["final"] = True
+            else:
+                st["until"] = time.time() + CHECK_COOLDOWNS[st["n"] - 1]
+            final, n = st.get("final", False), st["n"]
+        if final:
+            self.log(f"{host}: its human check failed {n} times in a row; leaving it for the rest of this run "
+                     "(Retry failed tries those mods again).")
+        return final
+
+    def _check_passed(self, host):
+        with self._lock:
+            self.failed_hosts.pop(host, None)
+
+    def _bridge_call(self, host, fn):
+        """One check-window operation with the failed-check rules around it."""
+        self._check_gate(host)
         with self._browser_lock:
-            if host in self.failed_hosts:        # failed while this thread was queued
-                raise ChallengeError(host, self.failed_hosts[host])
+            self._check_gate(host)
             try:
-                res = self.bridge.request(method, url, data=data, verify_timeout=self.verify_timeout,
-                                          stop=self.stop)
+                res = fn()
             except InterruptedError:
                 raise Stopped()
             except Exception as e:
                 raise SourceError(f"check window: {e}")
-            if not res.get("ok") and res.get("challenge"):
-                self.failed_hosts.setdefault(host, res.get("error", "not completed"))
         if not res.get("ok"):
             if res.get("challenge"):
-                raise ChallengeError(host, self.failed_hosts[host])
+                final = self._check_failed(host, res.get("error", "not completed"))
+                raise ChallengeError(host, res.get("error", "not completed"), final=final)
             raise SourceError(f"check window: {res.get('error', 'failed')}")
-        return Resp(res.get("status", 0), (res.get("text") or "").encode("utf-8"), {}, res.get("url") or url)
+        self._check_passed(host)
+        return Resp(res.get("status", 0), (res.get("text") or "").encode("utf-8"), {}, res.get("url") or url_of(res))
+
+    def _via_browser(self, method, url, data, allow_redirects):
+        host = urllib.parse.urlsplit(url).netloc
+        if not allow_redirects:
+            raise SourceError(f"{host} needs the check window, which can't do this step")
+        r = self._bridge_call(host, lambda: self.bridge.request(method, url, data=data,
+                                                                verify_timeout=self.verify_timeout, stop=self.stop))
+        r.url = r.url or url
+        return r
 
     def browser_form(self, url, form="F1"):
         """Let the check window open a download page, pass its widget/countdown and submit the form."""
         host = urllib.parse.urlsplit(url).netloc
         if self.bridge is None:
-            raise ChallengeError(host, "turn on the check window in Settings to pass it")
-        with self._browser_lock:
-            if host in self.failed_hosts:
-                raise ChallengeError(host, self.failed_hosts[host])
-            try:
-                res = self.bridge.submit_form(url, form=form, verify_timeout=self.verify_timeout, stop=self.stop)
-            except InterruptedError:
-                raise Stopped()
-            except Exception as e:
-                raise SourceError(f"check window: {e}")
-            if not res.get("ok") and res.get("challenge"):
-                self.failed_hosts.setdefault(host, res.get("error", "not completed"))
-        if not res.get("ok"):
-            if res.get("challenge"):
-                raise ChallengeError(host, self.failed_hosts[host])
-            raise SourceError(f"check window: {res.get('error', 'failed')}")
-        return Resp(res.get("status", 0), (res.get("text") or "").encode("utf-8"), {}, res.get("url") or url)
+            raise ChallengeError(host, "turn on the check window in Settings to pass it", final=True)
+        r = self._bridge_call(host, lambda: self.bridge.submit_form(url, form=form, verify_timeout=self.verify_timeout,
+                                                                    stop=self.stop))
+        r.url = r.url or url
+        return r
 
     # ---------------------------------------------------------------- public
     def request(self, method, url, data=None, json_body=None, headers=None, timeout=40, gap=0.0,
@@ -217,7 +262,7 @@ class Net:
                 if first:
                     self.log(f"{host} wants a human check; opening it in the check window.")
                 return self._via_browser(method, url, data, allow_redirects)
-            raise ChallengeError(host, "turn on the check window in Settings to pass it")
+            raise ChallengeError(host, "turn on the check window in Settings to pass it", final=True)
         return resp
 
     def get(self, url, **kw):

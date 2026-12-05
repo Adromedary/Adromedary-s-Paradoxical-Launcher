@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Adromedary's Paradoxical Launcher 2.2: build a single Linux program (dist/ParadoxicalLauncher).
+# Adromedary's Paradoxical Launcher 3.0: build a single Linux program (dist/ParadoxicalLauncher).
 # Needs Python 3.10+ with Tk (Debian/Ubuntu: sudo apt install python3 python3-venv python3-tk;
 # Fedora: sudo dnf install python3 python3-tkinter; Arch: sudo pacman -S python tk).
 set -e
 cd "$(dirname "$0")"
-echo "=== Adromedary's Paradoxical Launcher 2.2: building for Linux ==="
+echo "=== Adromedary's Paradoxical Launcher 3.0: building for Linux ==="
 PY=${PYTHON:-python3}
 if ! command -v "$PY" >/dev/null 2>&1; then
   echo "Python 3 was not found. Install python3, python3-venv and python3-tk from your distribution."; exit 1
@@ -20,7 +20,7 @@ python -m pip install --upgrade -r requirements.txt pyinstaller
 # The 'verify you are human' check window (optional; needs GTK WebKit or Qt WebEngine on the system).
 python -m pip install --upgrade pywebview || echo "NOTE: pywebview could not be installed. Building without the check window."
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name ParadoxicalLauncher \
-  --add-data "assets/icon.ico:." --collect-all customtkinter --collect-all curl_cffi --collect-all webview \
+  --add-data "assets/icon.ico:." --add-data "assets/splash.jpg:." --collect-all customtkinter --collect-all curl_cffi --collect-all webview \
   --collect-data certifi --hidden-import PIL._tkinter_finder paradoxical_launcher.py
 deactivate
 chmod +x dist/ParadoxicalLauncher

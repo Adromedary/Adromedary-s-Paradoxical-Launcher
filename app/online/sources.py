@@ -290,6 +290,35 @@ class SteamSource(Source):
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=900)
         return exe
 
+    RX_TIMEOUT = re.compile(r"ERROR! Timeout downloading item (\d+)")
+    RX_LOGIN = re.compile(r"Waiting for user info\.\.\.OK|Logged in OK|Waiting for license info\.\.\.OK")
+    LINGER = 40          # seconds SteamCMD may stay open after every item has its result (then it is closed)
+    IDLE_AFTER_LOGIN = 180
+
+    @staticmethod
+    def _clean_staging(staging):
+        """Start every run from an empty workshop folder. SteamCMD remembers the items it downloaded here
+        (appworkshop_<app>.acf); the app moves their files out, so next time SteamCMD tries to update them
+        from files that are gone ("Missing game files" -> Failure) and then validates every item it remembers,
+        which can take forever."""
+        shutil.rmtree(os.path.join(staging, "steamapps", "workshop"), ignore_errors=True)
+
+    def _parse(self, text, by_id, results, ctx, login):
+        for line in text.splitlines():
+            line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+            for m in self.RX.finditer(line):
+                if m.group(1) and m.group(1) in by_id:
+                    ctx.status(by_id[m.group(1)], "Steam", "Downloading from Steam")
+                elif m.group(2):
+                    results[m.group(2)] = "ok"
+                elif m.group(3):
+                    results[m.group(3)] = m.group(4)
+            t = self.RX_TIMEOUT.search(line)
+            if t:
+                results[t.group(1)] = "Timeout"
+            if self.RX_LOGIN.search(line):
+                login.set()
+
     def fetch_batch(self, items, ctx):
         try:
             exe = self._steamcmd(ctx)
@@ -297,21 +326,28 @@ class SteamSource(Source):
             raise SourceError(f"could not set up SteamCMD ({e})")
         staging = os.path.join(ctx.work, "steamcmd_downloads")
         user = ctx.cfg.get("steam_user", "").strip()
-        # SteamCMD can hang (no connection, stuck login). Kill it after this long without disk activity.
-        idle_limit = int(ctx.cfg.get("steam_idle_timeout") or (900 if user else 240))
+        # SteamCMD can hang (no connection, stuck login, a crash dialog). It is closed after this long without
+        # any activity; with an account, the time before the login is done is longer (password, Steam Guard).
+        set_idle = int(ctx.cfg.get("steam_idle_timeout") or 0)
+        login_limit = set_idle or (900 if user else 240)
+        work_limit = set_idle or (self.IDLE_AFTER_LOGIN if user else 240)
+        log_path = os.path.join(os.path.dirname(exe), "logs", "console_log.txt")
         by_id = {it.id: it for it in items}
         for chunk in _batches(items, 150):
             if ctx.stop.is_set():
                 raise Stopped()
+            self._clean_staging(staging)
             cmd = [exe, "+force_install_dir", staging, "+login", user or "anonymous"]
             for it in chunk:
                 cmd += ["+workshop_download_item", it.app_id, it.id]
                 ctx.status(it, "Steam", "Waiting for SteamCMD")
-                stale = os.path.join(staging, "steamapps", "workshop", "content", it.app_id, it.id)
-                shutil.rmtree(stale, ignore_errors=True)
             cmd += ["+quit"]
             results = {}
-            hung = threading.Event()
+            login = threading.Event()
+            try:
+                log_pos = os.path.getsize(log_path)
+            except OSError:
+                log_pos = 0
             try:
                 if user and not IS_WIN:
                     ctx.proc = _TerminalRun(cmd, ctx.work)    # a terminal window, for the password prompt
@@ -325,28 +361,21 @@ class SteamSource(Source):
                                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except OSError as e:
                 raise SourceError(f"could not start SteamCMD ({e})")
-            threading.Thread(target=self._watchdog, args=(ctx, ctx.proc, staging, idle_limit, hung),
-                             daemon=True).start()
-            if user:
-                while ctx.proc.poll() is None and not ctx.stop.is_set() and not hung.is_set():
-                    time.sleep(1)
-                if ctx.stop.is_set() or hung.is_set():
-                    ctx.proc.kill()
-            else:
-                for raw in ctx.proc.stdout:
-                    line = re.sub(r"\x1b\[[0-9;]*m", "", raw.decode("utf-8", "replace"))
-                    for m in self.RX.finditer(line):
-                        if m.group(1) and m.group(1) in by_id:
-                            ctx.status(by_id[m.group(1)], "Steam", "Downloading from Steam")
-                        elif m.group(2):
-                            results[m.group(2)] = "ok"
-                        elif m.group(3):
-                            results[m.group(3)] = m.group(4)
-                ctx.proc.wait()
+            proc = ctx.proc
+            if getattr(proc, "stdout", None):
+                def pump(out=proc.stdout):
+                    try:
+                        for raw in out:
+                            self._parse(raw.decode("utf-8", "replace"), by_id, results, ctx, login)
+                    except Exception:
+                        pass
+                threading.Thread(target=pump, daemon=True).start()
+            why = self._watch(ctx, proc, staging, log_path, log_pos, chunk, by_id, results, login,
+                              login_limit, work_limit)
             if ctx.stop.is_set():
                 raise Stopped()
-            if hung.is_set():
-                ctx.log(f"Steam: SteamCMD showed no activity for {idle_limit}s and was stopped.")
+            if why:
+                ctx.log(f"Steam: {why}")
             for it in chunk:
                 src = os.path.join(staging, "steamapps", "workshop", "content", it.app_id, it.id)
                 got = os.path.isdir(src) and bool(os.listdir(src))
@@ -356,14 +385,17 @@ class SteamSource(Source):
                     shutil.move(src, it.stage)
                     ctx.succeed(it, self, Hit(self.name, it.title, page=it.url))
                 else:
-                    reason = results.get(it.id) or ("SteamCMD hung (no connection?)" if hung.is_set()
-                                                    else "not delivered")
-                    hint = " (game probably has to be owned)" if reason == "Failure" else ""
+                    reason = results.get(it.id) or ("SteamCMD stopped answering" if why else "not delivered")
+                    hint = " (game probably has to be owned)" if reason == "Failure" and not user else ""
                     ctx.fail(it, self, f"{reason}{hint}")
+            self._clean_staging(staging)
 
-    @staticmethod
-    def _watchdog(ctx, proc, staging, idle_limit, hung):
-        """Kill SteamCMD if nothing on disk changes for idle_limit seconds."""
+    def _watch(self, ctx, proc, staging, log_path, log_pos, chunk, by_id, results, login, login_limit,
+               work_limit):
+        """Follow SteamCMD until it ends. Returns why it was closed early ("" when it ended by itself).
+        Reads its console_log.txt too (the only way to see results when it runs in its own console window).
+        Closes it when: you press Stop; nothing happens for too long; or every item has its result and it
+        still hasn't quit (after a failure SteamCMD may start validating files or sit on an error dialog)."""
         def activity():
             total = 0
             for sub in ("steamapps/workshop/downloads", "steamapps/workshop/content", "steamapps/workshop/temp"):
@@ -374,21 +406,52 @@ class SteamSource(Source):
                         except OSError:
                             pass
             return total
-        last, idle = -1, 0
+        last, idle, all_done_at, why = None, 0.0, None, ""
+        step = 2.0
         while proc.poll() is None:
-            time.sleep(5)
+            time.sleep(step)
             if ctx.stop.is_set():
-                return
-            now = activity()
-            idle = 0 if now != last else idle + 5
+                why = "stopped"
+                break
+            try:
+                if os.path.getsize(log_path) < log_pos:      # SteamCMD started a fresh log
+                    log_pos = 0
+                with open(log_path, "rb") as f:
+                    f.seek(log_pos)
+                    new = f.read()
+                    log_pos += len(new)
+            except OSError:
+                new = b""
+            if new:
+                self._parse(new.decode("utf-8", "replace"), by_id, results, ctx, login)
+            now = (activity(), log_pos)
+            idle = 0.0 if now != last or new else idle + step
             last = now
-            if idle >= idle_limit:
-                hung.set()
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-                return
+            limit = work_limit if login.is_set() else login_limit
+            if all(it.id in results for it in chunk):
+                all_done_at = all_done_at or time.time()
+                if time.time() - all_done_at > self.LINGER:
+                    why = "SteamCMD stayed open after its last download; closed it."
+                    break
+            if idle >= limit:
+                why = f"SteamCMD showed no activity for {int(idle)}s and was closed."
+                break
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=10)
+            except Exception:
+                pass
+        try:                                     # the last lines it wrote
+            with open(log_path, "rb") as f:
+                f.seek(log_pos)
+                self._parse(f.read().decode("utf-8", "replace"), by_id, results, ctx, login)
+        except OSError:
+            pass
+        return "" if why == "stopped" else why
 
 
 # ------------------------------------------------------------------ 2. SkyMods
@@ -422,16 +485,22 @@ class SkyModsSource(Source):
         try:
             return self._fetch(item, ctx)
         except ChallengeError as e:
-            with self.lock:
-                if not self.blocked:
-                    self.blocked = f"SkyMods' human check was not passed ({e.host})"
-                    ctx.log(f"SkyMods: {e}. Skipping SkyMods for the rest of this run.")
+            if e.final:                     # failed many times in a row: leave SkyMods for the rest of this run
+                with self.lock:
+                    if not self.blocked:
+                        self.blocked = f"SkyMods' human check was not passed ({e.host})"
+                        ctx.log(f"SkyMods: {e}. Skipping SkyMods for the rest of this run.")
             raise
 
     def _fetch(self, item, ctx):
         post = None
+        blocked = None
         for tpl in self.SEARCHES:
-            h = self._search(ctx, tpl.format(id=item.id, app=item.app_id))
+            try:
+                h = self._search(ctx, tpl.format(id=item.id, app=item.app_id))
+            except ChallengeError as e:        # one SkyMods address blocked by its check: try the other one
+                blocked = blocked or e
+                continue
             for art in re.findall(r"<article.*?</article>", h, re.S):
                 if item.id not in re.findall(r"filedetails/\?id=(\d+)", art):
                     continue
@@ -445,6 +514,8 @@ class SkyModsSource(Source):
             if post:
                 break
         if not post:
+            if blocked is not None:
+                raise blocked
             return None
         url, revision, found_as = post
         ctx.status(item, self.name, f"Found (revision {revision}), opening file host")

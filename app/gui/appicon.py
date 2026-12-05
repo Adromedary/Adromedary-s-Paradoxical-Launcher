@@ -1,6 +1,6 @@
 """
-The app's icon (icon.ico: Adromedary's crest), used for the .exe, the taskbar, every window's title
-bar and the pictures inside the app (splash, header, welcome, What's new).
+The app's icon (icon.ico: mod layers with a play button, drawn by tools/make_icon.py), used for the .exe,
+the taskbar, every window's title bar and the pictures inside the app (splash, header, welcome, What's new).
 
 icon.ico sits in assets/ next to paradoxical_launcher.py; in the built .exe it's bundled (build.bat:
 --add-data) and found in PyInstaller's unpack folder.

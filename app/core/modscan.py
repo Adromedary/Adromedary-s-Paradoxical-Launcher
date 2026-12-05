@@ -35,9 +35,13 @@ class ModInfo:
         self.sizes = {}              # relative path -> bytes (files that count for conflicts)
         self.sig = ""                # changes whenever its files change (for the saved checks)
 
+    kind = "paradox"                 # "zomboid" for Project Zomboid mods (games/zomboid.py sets more fields)
+    _key = None
+
     @property
     def key(self):
-        return os.path.basename(self.modfile)
+        """The name the game's mod list uses: the .mod file name (Paradox) or the mod ID (Zomboid)."""
+        return self._key or os.path.basename(self.modfile)
 
 
 def _resolve(mod_dir, value):
@@ -121,6 +125,11 @@ def _fill(m, stop=None):
 def scan(mod_dir, stop=None, ignored=(), workers=8):
     """Returns (mods sorted by name, number of mods with conflicts). The mods' folders are listed side by
     side (several at once: the disk waits, not the processor)."""
+    from app.games import zomboid as Z, generic as G
+    if Z.is_mods_dir(mod_dir):
+        return Z.scan(mod_dir, stop=stop, ignored=ignored, workers=workers)
+    if G.is_mods_dir(mod_dir):
+        return G.scan(mod_dir, stop=stop, ignored=ignored, workers=workers)
     mods = []
     try:
         entries = sorted(os.listdir(mod_dir))
@@ -358,6 +367,13 @@ def _inside(path, folder):
 
 def delete_plan(mod, mod_dir, all_mods):
     """What deleting `mod` would remove: (paths to delete, notes for the user)."""
+    if mod.kind == "zomboid":                # a mod folder; Workshop / Steam copies aren't ours to delete
+        if mod.folder and _inside(mod.folder, mod_dir) and \
+                os.path.normcase(os.path.abspath(mod.folder)) != os.path.normcase(os.path.abspath(mod_dir)):
+            return [mod.folder], []
+        where = "Steam's Workshop folder: unsubscribe from it in Steam" if mod.source == "Steam" else \
+            "your Workshop upload folder (Zomboid\\Workshop)"
+        return [], [f"Its files live in {where}, so nothing is deleted here."]
     paths, notes = [mod.modfile], []
     target = mod.folder
     if target and os.path.exists(target):

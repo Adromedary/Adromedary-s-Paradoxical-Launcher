@@ -149,9 +149,11 @@ class CatchPage(ctk.CTkFrame):
         ct.heading("rm", text="✕")
         ct.bind("<ButtonRelease-1>", self._list_click, add="+")
         ct.bind("<Motion>", self._list_hover, add="+")
-        ct.bind("<Delete>", lambda e: self.app.remove_from_catch_list(self._list_selected()))
+        ct.bind("<Delete>", lambda e: self.app.remove_from_catch_list(self._selected_for_removal()))
         ct.bind("<Double-1>", lambda e: self._list_open())
         self.list_rows = {}           # row id -> workshop id
+        self.group_rows = {}          # row id -> collection id
+        self.open_groups = set()      # collections shown open on the list
         self.list_empty = ctk.CTkLabel(self.clist, text="Nothing waiting.\nPaste Workshop links above, or in\n"
                                                         "Browse pick mods and press \"Add to list\".", text_color=MUTED, font=font(12),
                                        justify="center", image=icon("layers", 34, MUTED), compound="top")
@@ -453,23 +455,66 @@ class CatchPage(ctk.CTkFrame):
             self.queue.tree.configure(cursor=want)
 
     # ---------------------------------------------------------------- the catch list
+    def _group_state(self, members):
+        """(status text, tag) of a collection on the catch list, from its mods' states."""
+        sts = [self.app.list_state(m) for m in members]
+        down = sum(1 for st, _ in sts if st.startswith("↓"))
+        bad = sum(1 for st, tag in sts if tag == "missing")
+        if any(st.startswith(("Checking", "Looking")) for st, _ in sts):
+            return next(st for st, _ in sts if st.startswith(("Checking", "Looking"))), "muted"
+        if down:
+            return f"↓ {down}/{len(members)}", "update"
+        if bad:
+            return f"✗ {bad} failed", "missing"
+        return "Waiting", ""
+
+    def _list_entries(self):
+        """[(kind, id)] in list order: ("mod", wid) for loose mods, ("group", cid) for a collection, followed by
+        ("member", wid) rows when it is open."""
+        groups = self.app.catch_groups
+        owner = {m: cid for cid, g in groups.items() for m in g["members"]}
+        out, shown = [], set()
+        for wid in self.app.catch_list:
+            cid = owner.get(wid)
+            if not cid:
+                out.append(("mod", wid))
+            elif cid not in shown:
+                shown.add(cid)
+                out.append(("group", cid))
+                if cid in self.open_groups:
+                    out += [("member", m) for m in groups[cid]["members"] if m in self.app.catch_list]
+        return out
+
     def render_list(self):
-        """Rows for every mod in the catch list, with what's happening to it right now."""
+        """Rows for every mod in the catch list, with what's happening to it right now. A collection is one row
+        (click it to open it and leave some of its mods out)."""
         t = self.clist.tree
-        sel = {self.list_rows.get(r) for r in t.selection()}
+        sel = {self.list_rows.get(r) or self.group_rows.get(r) for r in t.selection()}
         t.delete(*t.get_children())
         self.list_rows.clear()
-        items = list(self.app.catch_list.items())
-        for i, (wid, title) in enumerate(items):
-            st, tag = self.app.list_state(wid)
-            img = self._list_img(wid)
-            rid = t.insert("", "end", image=img, values=(title, st, "↓", "✕"),
-                           tags=tuple(x for x in (tag, "odd" if i % 2 else "") if x))
-            self.list_rows[rid] = wid
-            if wid in sel:
+        self.group_rows.clear()
+        groups = self.app.catch_groups
+        for i, (kind, xid) in enumerate(self._list_entries()):
+            odd = "odd" if i % 2 else ""
+            if kind == "group":
+                g = groups[xid]
+                st, tag = self._group_state(g["members"])
+                arrow = "▾" if xid in self.open_groups else "▸"
+                rid = t.insert("", "end", image="", values=(f"{arrow} {g['title']}  ({len(g['members'])})",
+                                                            st, "↓", "✕"),
+                               tags=tuple(x for x in ("group", tag, odd) if x))
+                self.group_rows[rid] = xid
+            else:
+                st, tag = self.app.list_state(xid)
+                title = self.app.catch_list[xid]
+                rid = t.insert("", "end", image=self._list_img(xid),
+                               values=(("      " + title) if kind == "member" else title, st, "↓", "✕"),
+                               tags=tuple(x for x in (tag, odd) if x))
+                self.list_rows[rid] = xid
+            if xid in sel:
                 t.selection_add(rid)
-        n = len(items)
-        self.list_count.configure(text=f"{n} mod{'s' if n != 1 else ''}" if n else "empty",
+        n = len(self.app.catch_list)
+        self.list_count.configure(text=self._count_text() if n else "empty",
                                   text_color=ACCENT if n else MUTED, fg_color=ACCENT_SOFT if n else MUTED_SOFT)
         busy = n and all(self.app.list_state(w)[0].startswith("↓") for w in self.app.catch_list)
         self.list_all.configure(state="normal" if n and not busy else "disabled")
@@ -479,19 +524,38 @@ class CatchPage(ctk.CTkFrame):
         else:
             self.list_empty.place(relx=0.5, rely=0.5, anchor="center")
 
+    def _count_text(self):
+        n, ng = len(self.app.catch_list), len(self.app.catch_groups)
+        if self.app.dep_check:
+            return f"{n} mod{'s' if n != 1 else ''} · {self.app.dep_progress_text(short=False)}"
+        return f"{n} mod{'s' if n != 1 else ''}" + (f" · {ng} collection{'s' if ng != 1 else ''}" if ng else "")
+
     def refresh_list(self):
         """Only the Status column (cheap: runs while downloads report progress)."""
         t = self.clist.tree
-        for rid, wid in self.list_rows.items():
-            st, tag = self.app.list_state(wid)
+        if self.app.catch_list:
+            self.list_count.configure(text=self._count_text())
+
+        def put(rid, st, tag, base=()):
             if t.set(rid, "state") != st:
                 t.set(rid, "state", st)
-                tags = [x for x in t.item(rid, "tags") if x == "odd"]
+                tags = list(base) + [x for x in t.item(rid, "tags") if x == "odd"]
                 if tag:
-                    tags.insert(0, tag)
+                    tags.insert(len(base), tag)
                 t.item(rid, tags=tags)
-        busy = self.list_rows and all(self.app.list_state(w)[0].startswith("↓") for w in self.list_rows.values())
-        self.list_all.configure(state="disabled" if busy or not self.list_rows else "normal")
+        for rid, wid in self.list_rows.items():
+            if wid in self.app.catch_list:
+                put(rid, *self.app.list_state(wid))
+        for rid, cid in self.group_rows.items():
+            g = self.app.catch_groups.get(cid)
+            if g:
+                put(rid, *self._group_state(g["members"]), base=("group",))
+        busy = self.list_rows and all(self.app.list_state(w)[0].startswith("↓") for w in self.app.catch_list)
+        self.list_all.configure(state="disabled" if busy or not self.app.catch_list else "normal")
+
+    def toggle_group(self, cid):
+        self.open_groups.symmetric_difference_update({cid})
+        self.render_list()
 
     def _list_img(self, wid):
         try:
@@ -504,33 +568,70 @@ class CatchPage(ctk.CTkFrame):
             return ""
 
     def _list_selected(self):
-        return [self.list_rows[r] for r in self.clist.tree.selection() if r in self.list_rows]
+        """Selected mods; a selected collection counts as its mods."""
+        out = []
+        for r in self.clist.tree.selection():
+            if r in self.list_rows:
+                out.append(self.list_rows[r])
+            elif r in self.group_rows:
+                out += self.app.catch_groups.get(self.group_rows[r], {}).get("members", [])
+        return list(dict.fromkeys(out))
+
+    def _selected_for_removal(self):
+        """Like _list_selected, but a selected collection is removed as a whole (with its mods)."""
+        out = []
+        for r in self.clist.tree.selection():
+            if r in self.list_rows:
+                out.append(self.list_rows[r])
+            elif r in self.group_rows:
+                out.append(self.group_rows[r])
+        return out
 
     def _list_cell(self, e):
         t = self.clist.tree
-        if t.identify_region(e.x, e.y) != "cell":
-            return None, None
+        if t.identify_region(e.x, e.y) not in ("cell", "tree"):
+            return None, None, None
         try:
-            return self.list_rows.get(t.identify_row(e.y)), t.column(t.identify_column(e.x), "id")
+            rid = t.identify_row(e.y)
+            col = t.identify_column(e.x)
+            cid = t.column(col, "id") if col != "#0" else "#0"
         except Exception:
-            return None, None
+            return None, None, None
+        if rid in self.group_rows:
+            return "group", self.group_rows[rid], cid
+        return ("mod", self.list_rows[rid], cid) if rid in self.list_rows else (None, None, None)
 
     def _list_click(self, e):
-        wid, cid = self._list_cell(e)
-        if not wid:
+        kind, xid, cid = self._list_cell(e)
+        if not xid:
+            return
+        if kind == "group":
+            members = self.app.catch_groups.get(xid, {}).get("members", [])
+            if cid == "dl":
+                self.app.catch_from_list(list(members))
+            elif cid == "rm":
+                if messagebox.askyesno(APP_NAME, f"Remove the collection and its {len(members)} mod"
+                                                 f"{'s' if len(members) != 1 else ''} from the catch list?",
+                                       parent=self.app):
+                    self.app.remove_from_catch_list([xid])
+            else:
+                self.toggle_group(xid)
             return
         if cid == "dl":
-            self.app.catch_from_list([wid])
+            self.app.catch_from_list([xid])
         elif cid == "rm":
-            self.app.remove_from_catch_list([wid])
+            self.app.remove_from_catch_list([xid])
 
     def _list_hover(self, e):
-        wid, cid = self._list_cell(e)
-        want = "hand2" if wid and cid in ("dl", "rm") else ""
+        kind, wid, cid = self._list_cell(e)
+        want = "hand2" if wid and (cid in ("dl", "rm") or kind == "group") else ""
         if str(self.clist.tree.cget("cursor")) != want:
             self.clist.tree.configure(cursor=want)
 
     def _list_open(self):
+        rows = self.clist.tree.selection()
+        if rows and rows[0] in self.group_rows:
+            return                                   # a double click on a collection just opens/closes it
         sel = self._list_selected()
         if sel:
             webbrowser.open(f"https://steamcommunity.com/sharedfiles/filedetails/?id={sel[0]}")
@@ -563,18 +664,36 @@ class CatchPage(ctk.CTkFrame):
     def _list_context(self, e):
         t = self.clist.tree
         rid = t.identify_row(e.y)
-        if rid not in self.list_rows:
+        if rid not in self.list_rows and rid not in self.group_rows:
             return
         if rid not in t.selection():
             t.selection_set(rid)
+        if rid in self.group_rows and len(t.selection()) == 1:
+            cid = self.group_rows[rid]
+            g = self.app.catch_groups.get(cid, {"members": [], "title": cid})
+            n = len(g["members"])
+            url = f"https://steamcommunity.com/sharedfiles/filedetails/?id={cid}"
+            popup_menu(t, e, [
+                (f"Download its {n} mod{'s' if n != 1 else ''} now", "download",
+                 lambda: self.app.catch_from_list(list(g["members"]))),
+                ("Close" if cid in self.open_groups else "Open (to leave mods out)", "layers",
+                 lambda: self.toggle_group(cid)),
+                ("Remove the collection", "minus", lambda: self.app.remove_from_catch_list([cid])),
+                None,
+                ("Collection page", "external", lambda: webbrowser.open(url)),
+                ("Copy the link", "copy", lambda: self._copy(url))])
+            return
         ids = self._list_selected()
+        if not ids:
+            return
         one = ids[0]
         url = f"https://steamcommunity.com/sharedfiles/filedetails/?id={one}"
         many = len(ids) > 1
+        gone = self._selected_for_removal()
         popup_menu(t, e, [
             (f"Download {len(ids)} now" if many else "Download now", "download", lambda: self.app.catch_from_list(ids)),
             (f"Remove {len(ids)} from the list" if many else "Remove from the list", "minus",
-             lambda: self.app.remove_from_catch_list(ids)),
+             lambda: self.app.remove_from_catch_list(gone)),
             None,
             ("Steam page", "external", lambda: webbrowser.open(url), not many),
             ("Copy the link" + ("s" if many else ""), "copy", lambda: self._copy("\n".join(

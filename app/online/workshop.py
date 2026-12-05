@@ -32,7 +32,22 @@ SORTS = [  # label, browsesort, days
     ("Recently updated", "lastupdated", None),
 ]
 SORT_BY_LABEL = {s[0]: s for s in SORTS}
-VERSION_RX = re.compile(r"^(\d+)\.(\d+)")
+VERSION_RX = re.compile(r"^(?:(\d+)\.(\d+)|Build\s+(\d+)\s*$)", re.I)
+
+
+def vparse(tag):
+    """A Workshop version tag as (major, minor): '1.20 Crozier' -> (1, 20); Project Zomboid's 'Build 42' ->
+    (42, -1) (any 42.x). None when the tag isn't a version."""
+    m = VERSION_RX.match(tag or "")
+    if not m:
+        return None
+    if m.group(3):
+        return int(m.group(3)), -1
+    return int(m.group(1)), int(m.group(2))
+
+
+def vtext(v):
+    return f"Build {v[0]}" if v[1] == -1 else f"{v[0]}.{v[1]}"
 
 
 class WsItem:
@@ -69,9 +84,9 @@ class WsItem:
         """Game versions the author ticked ('1.20 'Crozier'' -> (1, 20)); 'Older' -> (0, 0)."""
         out = []
         for t in self.tags:
-            m = VERSION_RX.match(t)
-            if m:
-                out.append((int(m.group(1)), int(m.group(2))))
+            v = vparse(t)
+            if v:
+                out.append(v)
             elif t.lower() == "older":
                 out.append((0, 0))
         return out
@@ -82,11 +97,12 @@ class WsItem:
 
 def fits(item, game_version):
     """True / False / None (no version tag or no game version)."""
-    m = VERSION_RX.match(game_version or "")
+    m = re.match(r"(\d+)\.(\d+)", game_version or "")
     vs = item.versions()
     if not m or not vs:
         return None
-    return (int(m.group(1)), int(m.group(2))) in vs
+    g = (int(m.group(1)), int(m.group(2)))
+    return g in vs or (g[0], -1) in vs
 
 
 def version_label(item, game_version):
@@ -95,7 +111,7 @@ def version_label(item, game_version):
         return "older" if item.versions() else ""
     best = max(vs)
     ok = fits(item, game_version)
-    return ("✓ " if ok else ("○ " if ok is False else "")) + f"{best[0]}.{best[1]}"
+    return ("✓ " if ok else ("○ " if ok is False else "")) + vtext(best)
 
 
 class Page:
@@ -290,6 +306,7 @@ class Details:
         self.screenshots = []          # picture URLs
         self.description = ""
         self.error = ""
+        self.members = None            # a collection's mods: [(id, title, bytes, updated)] in its order
 
 
 _bb_cache = {}
@@ -306,11 +323,7 @@ def details(net, item_id):
     except Exception as e:
         page, d.error = "", str(e)
     if page:
-        box = re.search(r'id="RequiredItems">(.*?)</div>\s*</div>', page, re.S)
-        if box:
-            for rid, name in re.findall(r'filedetails/\?id=(\d+)"[^>]*>\s*<div class="requiredItem">\s*(.*?)\s*</div>',
-                                        box.group(1), re.S):
-                d.required.append((rid, html.unescape(" ".join(re.sub(r"<[^>]+>", " ", name).split()))))
+        d.required = _parse_required(page)
         # every screenshot sits in the page's picture strip (the enlarged-view script names only the first)
         shots = re.findall(r'highlight_strip_screenshot"[^>]*>\s*<img src="([^"]+)"', page)
         shots = shots or re.findall(r"ShowEnlargedImagePreview\(\s*'([^']+)'", page)
@@ -324,6 +337,37 @@ def details(net, item_id):
         pass
     _bb_cache[item_id] = (time.time(), d)
     return d
+
+
+_req_cache = {}
+
+
+def _parse_required(page):
+    out = []
+    box = re.search(r'id="RequiredItems">(.*?)</div>\s*</div>', page, re.S)
+    if box:
+        for rid, name in re.findall(r'filedetails/\?id=(\d+)"[^>]*>\s*<div class="requiredItem">\s*(.*?)\s*</div>',
+                                    box.group(1), re.S):
+            out.append((rid, html.unescape(" ".join(re.sub(r"<[^>]+>", " ", name).split()))))
+    return out
+
+
+def required_of(net, item_id, timeout=15):
+    """[(id, name)] of the Workshop items this item lists as required, or None when the page couldn't be read.
+    One page load, short timeout, one retry: made for checking many mods at once (in threads)."""
+    if item_id in _bb_cache and time.time() - _bb_cache[item_id][0] < 1800 and not _bb_cache[item_id][1].error:
+        return list(_bb_cache[item_id][1].required)
+    if item_id in _req_cache and time.time() - _req_cache[item_id][0] < 1800:
+        return list(_req_cache[item_id][1])
+    try:
+        r = net.get(DETAILS.format(id=item_id), timeout=timeout, gap=0.08, retries=1)
+    except Exception:
+        return None
+    if r.status != 200:
+        return None
+    req = _parse_required(r.text)
+    _req_cache[item_id] = (time.time(), req)
+    return list(req)
 
 
 def plain_description(bb, limit=4000):

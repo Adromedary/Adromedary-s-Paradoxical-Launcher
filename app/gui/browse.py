@@ -1,5 +1,6 @@
 """The Browse tab: the game's Steam Workshop inside the app, with what you already have marked."""
 import os
+import re
 import threading
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +18,7 @@ from app.online import workshop as W
 from app.gui.common import (ACCENT, ACCENT_SOFT, APP_NAME, BORDER, CARD, CARD_HI, DETAIL_WIDTH, ERR, ERR_SOFT, INFO,
                             INFO_SOFT, MUTED, MUTED_SOFT, OK, OK_SOFT, RIGHT_CLICK, TAB_ON, TAB_ON_HI, TEXT, DetailPane,
                             Split, Tooltip, Tree, button, clearable, copy_text, ctk_image, font, icon, page_frame, pick,
-                            popup_menu, px, style_button, tk_image, units)
+                            popup_menu, px, style_button, tk_image, units, NEON)
 
 INCLUDE, EXCLUDE = ("#d6e3fd", "#24406f"), ("#fde3e5", "#4a2228")
 CARD_MIN, CARD_MAX, GAP = 196, 250, 12          # panel view: square cards, design units
@@ -39,6 +40,7 @@ class BrowsePage(ctk.CTkFrame):
         self.tag_groups = {}             # appid -> [(group, tags)]
         self.chips = {}
         self.cache = {}                  # query -> Page (this session)
+        self.streams = {}                # query without page -> Steam's pages read so far (for "Hide mods I have")
         self.details = {}                # id -> workshop.Details
         self.loading = False
         self.dirty = False
@@ -240,14 +242,15 @@ class BrowsePage(ctk.CTkFrame):
 
     def _version_tag(self, label):
         groups = self.tag_groups.get(self.appid(), [])
-        vtags = [t for g, ts in groups for t in ts if W.VERSION_RX.match(t)]
+        vtags = [t for g, ts in groups for t in ts if W.vparse(t)]
         if label.startswith("Fits my version"):
             gv = self.app.game_version()
-            m = W.VERSION_RX.match(gv or "")
+            m = re.match(r"(\d+)\.(\d+)", gv or "")
             if not m:
                 return ""
             want = f"{m.group(1)}.{m.group(2)}"
-            return next((t for t in vtags if t.startswith(want + " ") or t == want), "")
+            return next((t for t in vtags if t.startswith(want + " ") or t == want), "") or \
+                next((t for t in vtags if W.vparse(t) == (int(m.group(1)), -1)), "")
         return label if label in vtags else ""
 
     def set_view(self, name, save=True):
@@ -274,6 +277,9 @@ class BrowsePage(ctk.CTkFrame):
         if page < 1 or (self.page and self.page.pages and page > self.page.pages and not new_tags):
             return
         self.app.cfg["ws_sort"] = self.sort.get()
+        if self.hide_have.get():
+            self._run_filtered(page)
+            return
         q = self.query(page)
         self.page_no = page
         self.token += 1
@@ -299,6 +305,110 @@ class BrowsePage(ctk.CTkFrame):
             self.app.q.put(("ws_page", token, q, p))
         threading.Thread(target=work, daemon=True).start()
 
+    # ---- "Hide mods I have": pages of 30 shown mods across the whole search, not 30 minus the ones you have
+    FETCH_CAP = 12                     # Steam pages read for one click at most (the rest come with Next)
+
+    def _hidden_fn(self):
+        """A pure test (safe in a thread) for "installed and up to date", from a snapshot of what you have."""
+        have = self.have()
+        reg = self.app.registry()
+        mine = {}
+        for wid, m in have.items():
+            mine[wid] = (reg.get(wid, {}) or {}).get("steam_updated") or int(m.installed_at or 0)
+
+        def hidden(it):
+            if it.id not in mine:
+                return False
+            t = mine[it.id]
+            return not (it.updated and t and it.updated > t + U.SLACK)
+        return hidden
+
+    @staticmethod
+    def _kept(st, hidden):
+        """(mods to show, in order, without duplicates; Steam pages read in a row from page 1)."""
+        out, seen, k = [], set(), 0
+        while (k + 1) in st["pages"]:
+            k += 1
+            for it in st["pages"][k].items:
+                if it.id not in seen:
+                    seen.add(it.id)
+                    if not hidden(it):
+                        out.append(it)
+        return out, k
+
+    def _run_filtered(self, page):
+        q = self.query(page)
+        base = q[:6] + q[7:]
+        self.page_no = page
+        self.token += 1
+        token = self.token
+        st = self.streams.setdefault(base, {"pages": {}, "pages_total": None, "total": 0, "tag_groups": [],
+                                            "error": ""})
+        hidden = self._hidden_fn()
+        kept, k = self._kept(st, hidden)
+        need = page * 30
+        if len(kept) >= need or (st["pages_total"] is not None and k >= st["pages_total"]) or st["error"]:
+            self._show_filtered(token, q, base, page, hidden)
+            return
+        self.loading = True
+        self._message("Loading the Workshop...", "browse")
+        self.page_lbl.configure(text="Loading...")
+        ranked = bool(q[3]) and q[1] == "trend"
+
+        def work():
+            from app.online import net as N
+            net = N.Net()
+            fetched = 0
+            try:
+                while fetched < self.FETCH_CAP:
+                    got, n = self._kept(st, hidden)
+                    if len(got) >= need or (st["pages_total"] is not None and n >= st["pages_total"]):
+                        break
+                    if ranked and n < W.RANKED_PAGES and not st["pages"]:
+                        pages = W.browse_ranked(net, q[0], q[1], q[2], q[3], q[4], q[5], q[7])
+                        for i, pg in enumerate(pages, 1):
+                            if not pg.error:
+                                st["pages"].setdefault(i, pg)
+                        first = pages[0]
+                        fetched += len(pages)
+                    else:
+                        first = W.browse(net, q[0], q[1], q[2], q[3], q[4], q[5], n + 1, q[7])
+                        fetched += 1
+                        if not first.error:
+                            st["pages"][n + 1] = first
+                    if first.error:
+                        st["error"] = first.error
+                        break
+                    st["pages_total"] = max(1, first.pages)
+                    st["total"] = first.total
+                    if first.tag_groups:
+                        st["tag_groups"] = first.tag_groups
+                    if ranked and len(st["pages"]) < W.RANKED_PAGES and n == 0:
+                        st["pages_total"] = len(st["pages"])
+            except Exception as e:
+                st["error"] = str(e)
+            self.app.q.put(("call", lambda: self._show_filtered(token, q, base, page, hidden)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_filtered(self, token, q, base, page, hidden):
+        if token != self.token:
+            return
+        self.loading = False
+        st = self.streams.get(base) or {"pages": {}}
+        kept, k = self._kept(st, hidden)
+        done = st.get("pages_total") is not None and k >= st["pages_total"]
+        p = W.Page()
+        p.page = page
+        p.items = kept[(page - 1) * 30:page * 30]
+        p.total = st.get("total", 0)
+        p.tag_groups = st.get("tag_groups", [])
+        p.error = st.get("error", "") if not p.items else ""
+        if st.get("error") and p.items:
+            st["error"] = ""                        # what was read still shows; Next tries again
+        p.pages = page if done and len(kept) <= page * 30 else page + 1
+        p.filtered = {"read": k, "of": st.get("pages_total") or 0, "done": done}
+        self._show(token, q, p)
+
     def _ranked(self, q):
         """Searches sorted by 'Trending' (Steam: relevance) are ranked by the app: titles first."""
         return bool(q[3]) and q[1] == "trend" and q[6] <= W.RANKED_PAGES
@@ -308,6 +418,7 @@ class BrowsePage(ctk.CTkFrame):
         q = self.query(self.page_no)
         for k in [k for k in self.cache if k[:6] == q[:6] and k[7:] == q[7:]]:
             self.cache.pop(k, None)
+        self.streams.pop(q[:6] + q[7:], None)
         for it in self.selected():
             self.details.pop(it.id, None)
             W._bb_cache.pop(it.id, None)
@@ -398,8 +509,12 @@ class BrowsePage(ctk.CTkFrame):
             self.prev_btn.configure(state="disabled")
             self.next_btn.configure(state="disabled")
             return
-        best = "  ·  best matches first" if self._ranked(self.query(self.page_no)) else ""
-        self.page_lbl.configure(text=f"Page {self.page_no} of {max(1, p.pages):,}  ·  {p.total:,} found{best}")
+        f = getattr(p, "filtered", None)
+        if f:
+            self.page_lbl.configure(text=f"Page {self.page_no}  ·  {p.total:,} found  ·  mods you have are hidden")
+        else:
+            best = "  ·  best matches first" if self._ranked(self.query(self.page_no)) else ""
+            self.page_lbl.configure(text=f"Page {self.page_no} of {max(1, p.pages):,}  ·  {p.total:,} found{best}")
         self.prev_btn.configure(state="normal" if self.page_no > 1 else "disabled")
         self.next_btn.configure(state="normal" if self.page_no < p.pages else "disabled")
 
@@ -463,7 +578,9 @@ class BrowsePage(ctk.CTkFrame):
         elif not p.items:
             self._message("Nothing found. Try fewer filters or other words.", "search")
         elif not items:
-            self._message("Everything on this page is already installed (\"Hide mods I have\" is on).", "check")
+            self._message("Everything here is already installed (\"Hide mods I have\" is on)."
+                          + (" Next looks further." if getattr(p, "filtered", None) and p.pages > self.page_no
+                             else ""), "check")
         else:
             self._message("")
         self.show_detail()
@@ -570,7 +687,7 @@ class BrowsePage(ctk.CTkFrame):
                 if token != self._card_token:
                     return
                 try:
-                    im = cards.render(it, pic, selected=sel, side=n, ring=ring, **args)
+                    im = cards.render(it, pic, selected=sel, side=n, ring=ring, corner=px(4) if NEON else None, **args)
                 except Exception:
                     im = None
                 self.app.q.put(("ws_card", token, wid, im, side, sel))
@@ -593,7 +710,7 @@ class BrowsePage(ctk.CTkFrame):
         ring = tuple(int(pick(ACCENT).lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
         c["st"] = self.status(c["it"])[0]
         im = cards.render(c["it"], self._card_picture(c["it"]), selected=wid in self.sel_ids, side=px(self._side),
-                          ring=ring, **self._card_args(c["it"]))
+                          ring=ring, corner=px(4) if NEON else None, **self._card_args(c["it"]))
         if im is not None:
             c["img"] = ctk_image(im, (self._side, self._side))
             c["label"].configure(image=c["img"])
@@ -729,7 +846,7 @@ class BrowsePage(ctk.CTkFrame):
         versions = []
         for g, tags in groups:
             for tg in tags:
-                if W.VERSION_RX.match(tg) or tg.lower() == "older":
+                if W.vparse(tg) or tg.lower() == "older":
                     versions.append(tg)
                     continue
                 b = ctk.CTkButton(self.chip_box, text=tg, height=28, width=10, corner_radius=14, font=font(12),
@@ -737,13 +854,14 @@ class BrowsePage(ctk.CTkFrame):
                                   command=lambda tg=tg: self._cycle(tg))
                 self.chips[tg] = b
                 self._chip_look(tg)
+                b.bind("<Configure>", lambda e: self._schedule_flow(), add="+")   # its real size arrived
         self._flow()
+        self._schedule_flow()
         if collections:                  # collections have no version tags: keep the mods' version menu as it is
             return
         gv = self.app.game_version()
         ver_vals = ["Any game version"] + ([f"Fits my version ({gv})"] if gv else []) + \
-            sorted((v for v in versions if W.VERSION_RX.match(v)),
-                   key=lambda v: [int(x) for x in W.VERSION_RX.match(v).groups()], reverse=True)
+            sorted((v for v in versions if W.vparse(v)), key=lambda v: W.vparse(v), reverse=True)
         self.version.configure(values=ver_vals)
         cur = self.version.get()
         if cur.startswith("Fits my version") and gv:
@@ -772,19 +890,42 @@ class BrowsePage(ctk.CTkFrame):
         else:
             self.tag_state.pop(tg, None)
         self._chip_look(tg)
-        self.after_idle(self._flow)
+        self._schedule_flow()
         self.run(1)
+
+    _flow_job = None
+
+    def _schedule_flow(self):
+        """Lay the chips out again once things settle (a chip's size is only known after it is drawn)."""
+        if self._flow_job:
+            try:
+                self.after_cancel(self._flow_job)
+            except Exception:
+                pass
+        self._flow_job = self.after(60, self._flow)
+
+    def _chip_width(self, tg, b):
+        """A chip's width in real pixels: what it asks for, but never less than its text needs (right after
+        it's made, Windows can still report the bare minimum, which squeezed the chips together)."""
+        try:
+            f = b.cget("font")
+            f = f if hasattr(f, "measure") else ctk.CTkFont(size=12)
+            need = px(f.measure(b.cget("text")) + 2 * 5 + 2 * 14)      # the font is in design units
+        except Exception:
+            need = 0
+        return max(b.winfo_reqwidth(), b.winfo_width() if b.winfo_ismapped() else 0, need)
 
     def _flow(self):
         """Lay the chips out in rows that fit the width (they wrap when the window gets narrower).
         Measured in real pixels; place() and height take design units (customtkinter scales them)."""
+        self._flow_job = None
         width = self.chip_box.winfo_width()
         if width < 50:
             return
-        gap, row_h = px(7), px(34)
+        gap, row_h = px(8), px(36)
         x = y = 0
-        for b in self.chips.values():
-            w = b.winfo_reqwidth()
+        for tg, b in self.chips.items():
+            w = self._chip_width(tg, b)
             if x + w > width - px(2) and x > 0:
                 x, y = 0, y + row_h
             b.place(x=units(x), y=units(y))
@@ -805,7 +946,10 @@ class BrowsePage(ctk.CTkFrame):
     def _hide_changed(self):
         self.app.cfg["ws_hide_installed"] = bool(self.hide_have.get())
         self.app.save()
-        self.render()
+        if self.started and self.appid():
+            self.run(1)                          # whole pages either way: start again from page 1
+        else:
+            self.render()
 
     # ================================================================ the detail pane
     def selected(self):
@@ -857,7 +1001,7 @@ class BrowsePage(ctk.CTkFrame):
         d.accent({"ok": OK, "missing": ERR}.get(kind, INFO if ok is False else ACCENT))
         d.heading(("Collection: " if it.is_collection else "") + it.title, f"by {it.author}" if it.author else "")
         chips = []
-        vs = [f"{a}.{b}" for a, b in sorted(it.versions(), reverse=True) if (a, b) != (0, 0)]
+        vs = [W.vtext(v) for v in sorted(it.versions(), reverse=True) if v != (0, 0)]
         if it.is_collection:
             chips.append((f"{it.children} mods", ACCENT, ACCENT_SOFT, "layers", None))
         elif ok is True:
@@ -879,6 +1023,13 @@ class BrowsePage(ctk.CTkFrame):
         if m is not None:
             acts.append(("In Library", lambda: self.app.show_in_library(m.key), "library", "normal"))
         det = self.details.get(it.id)
+        if it.is_collection and det is not None and det.members:
+            have = self.have()
+            want = [mid for mid, *_ in det.members if mid not in have]
+            acts[0] = (f"Catch the {len(want)} I don't have" if 0 < len(want) < len(det.members) else
+                       f"Catch all {len(det.members)}" if want else "Have them all",
+                       lambda: self.app.catch_ids(want), "download", "primary", bool(want))
+            acts[1] = ("Add all to list", lambda: self.app.add_links_to_list([it.id]), "plus", "normal")
         missing = []
         if det is not None and det.required:
             have = self.have()
@@ -932,6 +1083,8 @@ class BrowsePage(ctk.CTkFrame):
                     "\"Catch it + ...\" fetches them together.", "faint", "small")
         elif it.children and not it.is_collection:
             t.p(f"Lists {it.children} required item(s).", "faint")
+        if it.is_collection:
+            self._members_text(t, it, det)
         if det.screenshots:
             n = len(det.screenshots)
             t.h(f"Screenshots ({n})")
@@ -953,6 +1106,50 @@ class BrowsePage(ctk.CTkFrame):
             t.p(text)
         d.end()
 
+    def _members_text(self, t, it, det):
+        """A collection's own list: each mod with what you have of it, and Catch / List for each."""
+        if det.members is None:
+            t.h("Mods in this collection")
+            t.p("Steam didn't send the collection's list" + (f" ({det.error})" if det.error else "") + ". "
+                "Catch now still fetches every mod in it.", "faint")
+            return
+        have = self.have()
+        n_have = sum(1 for mid, *_ in det.members if mid in have)
+        t.h(f"Mods in this collection ({len(det.members)})")
+        t.p(f"You have {n_have} of them." if n_have else "You have none of them yet.", "muted", "small")
+        t.p("")
+        t.link("Catch all", lambda: self.app.catch_ids([mid for mid, *_ in det.members if mid not in have]))
+        t.add("    ·    ", "faint")
+        t.link("Add all to the catch list", lambda: self.app.add_links_to_list([it.id]))
+        listed = self.app.catch_list
+        for i, (mid, title, size, upd) in enumerate(det.members, 1):
+            st = self.app.dl_state.get(mid)
+            if mid in have:
+                mark, tag = "\u2713", "ok"
+            elif mid in listed:
+                mark, tag = "\u2022", "accent"
+            else:
+                mark, tag = "\u25cb", "faint"
+            t.p(f"{i:>3}  {mark}  ", tag, "bold")
+            t.link(title, lambda m=mid: webbrowser.open(W.DETAILS.format(id=m)))
+            bits = [modscan.human_size(size)] if size else []
+            if mid in have:
+                bits.insert(0, "installed")
+            elif st and st[0] in ("Working", "Queued"):
+                bits.insert(0, "downloading")
+            elif mid in listed:
+                bits.insert(0, "listed")
+            t.p("       " + " · ".join(bits) + ("   " if bits else ""), "faint", "small")
+            if mid not in have:
+                t.link("Catch", lambda m=mid: self.app.catch_ids([m]), "small")
+                if mid not in listed:
+                    t.add("  ·  ", "faint", "small")
+                    t.link("Add to list", lambda m=mid, n=title: (self.app.add_to_catch_list({m: n}),
+                                                                   self.show_detail()), "small")
+            else:
+                t.link("In Library", lambda m=mid: self.app.show_in_library(have[m].key), "small")
+        t.p("\u2713 installed   \u2022 on the catch list   \u25cb not yet", "faint", "small")
+
     def _load_details(self, wid):
         if getattr(self, "_loading_detail", None) == wid:
             return
@@ -963,6 +1160,18 @@ class BrowsePage(ctk.CTkFrame):
             from app.online import net as N
             net = N.Net()
             d = W.details(net, wid)
+            it = self.items.get(wid)
+            if it is not None and it.is_collection and d.members is None:
+                try:                                       # the collection's own list, in its order
+                    from app.online import sources as S
+                    kids = S.steam_collection_children(net, [wid]).get(wid, [])
+                    info = S.steam_details(net, kids) if kids else {}
+                    d.members = [(k, (info.get(k) or {}).get("title") or f"Workshop item {k}",
+                                  int((info.get(k) or {}).get("file_size") or 0),
+                                  int((info.get(k) or {}).get("time_updated") or 0)) for k in kids]
+                except Exception as e:
+                    d.members = None
+                    d.error = d.error or f"the collection's list couldn't be read ({e})"
             if icons.available():
                 want = [(f"{wid}_s{i}", url) for i, url in enumerate(d.screenshots)
                         if not os.path.isfile(os.path.join(folder, f"{wid}_s{i}.jpg"))]

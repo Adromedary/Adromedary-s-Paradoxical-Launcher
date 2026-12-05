@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-echo === Adromedary's Paradoxical Launcher 2.2: building the .exe ===
+echo === Adromedary's Paradoxical Launcher 3.0: building the .exe ===
 python --version >nul 2>&1
 if errorlevel 1 (
   echo Python was not found. Install it from https://www.python.org/downloads/ and tick "Add python.exe to PATH".
@@ -26,7 +26,7 @@ if not exist assets\icon.ico (
   goto :fail
 )
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name ParadoxicalLauncher --icon assets\icon.ico ^
-  --add-data "assets\icon.ico;." --collect-all customtkinter --collect-all curl_cffi --collect-all webview --collect-data certifi ^
+  --add-data "assets\icon.ico;." --add-data "assets\splash.jpg;." --collect-all customtkinter --collect-all curl_cffi --collect-all webview --collect-data certifi ^
   paradoxical_launcher.py
 if errorlevel 1 goto :fail
 echo.

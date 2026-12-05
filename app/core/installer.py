@@ -97,11 +97,23 @@ def detect_mod_dirs():
                 found.append((name, os.path.join(game_dir, "mod")))
                 seen.add(name)
     found.sort(key=lambda g: (g[0] != "Crusader Kings III", g[0]))
+    from app.games import zomboid as Z                  # not a Paradox game: its own user folder
+    for d in Z.user_dirs():
+        found.append((Z.GAME, os.path.join(d, "mods")))
+        break
+    from app.games import generic as G                   # the games you added
+    found += G.mod_dirs()
     return found
 
 
 def game_of_mod_dir(mod_dir):
-    """'Crusader Kings III' for ...\\Paradox Interactive\\Crusader Kings III\\mod, else ''."""
+    """'Crusader Kings III' for ...\\Paradox Interactive\\Crusader Kings III\\mod, 'Project Zomboid' for
+    ...\\Zomboid\\mods, else ''."""
+    from app.games import zomboid as Z, generic as G
+    if Z.is_mods_dir(mod_dir):
+        return Z.GAME
+    if G.is_mods_dir(mod_dir):
+        return G.game_of(mod_dir)
     parent = os.path.basename(os.path.dirname(os.path.normpath(mod_dir)))
     return parent if os.path.basename(os.path.normpath(mod_dir)).lower() == "mod" else ""
 
@@ -204,8 +216,45 @@ def _outer_mod_text(staging, root):
 
 
 # ------------------------------------------------------------------ install
+def _install_zomboid(item, staging, mod_dir, source_name, registry_path):
+    """Project Zomboid: every mod folder in the download (a Workshop item can hold several) goes into
+    Zomboid\\mods\\<its folder name>, with a small .pmc-source note saying which Workshop item it came from."""
+    from app.games import zomboid as Z
+    found = Z.find_mod_folders(staging)
+    if not found:
+        raise RuntimeError("no Project Zomboid mod in the download (no mod.info inside)")
+    os.makedirs(mod_dir, exist_ok=True)
+    installed, old_only = [], []
+    for root, name in found:
+        name = name if name and root != staging else (item.id if item.id else "mod")
+        target = os.path.join(mod_dir, name)
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        if root == staging:
+            os.makedirs(target)
+            for e in os.listdir(staging):
+                shutil.move(os.path.join(staging, e), os.path.join(target, e))
+        else:
+            shutil.move(root, target)
+        with open(os.path.join(target, ".pmc-source"), "w", encoding="utf-8") as f:
+            json.dump({"id": item.id, "title": item.title, "source": source_name}, f)
+        if Z.layout_of(target, 10 ** 9)[0] == "b41":
+            old_only.append(name)
+        installed.append(name)
+    record(registry_path, item, installed, source_name)
+    note = f"installed as {', '.join(installed)}"
+    if old_only:
+        note += f" (Build 41 only: {', '.join(old_only)}; Build 42 doesn't list it)"
+    return note
+
+
 def install(item, staging, mod_dir, source_name, registry_path):
     """Move the mod found in `staging` into `mod_dir`. Returns a short description."""
+    from app.games import zomboid as Z, generic as G
+    if Z.is_mods_dir(mod_dir):
+        return _install_zomboid(item, staging, mod_dir, source_name, registry_path)
+    if G.is_mods_dir(mod_dir):
+        return G.install(item, staging, mod_dir, source_name, registry_path)
     roots = find_mod_roots(staging)
     if not roots:
         raise RuntimeError("the download was empty")
@@ -269,6 +318,11 @@ def load_registry(registry_path):
 
 
 def is_installed(item, mod_dir):
+    from app.games import zomboid as Z, generic as G
+    if Z.is_mods_dir(mod_dir):
+        return item.id in Z.installed_items(mod_dir)
+    if G.is_mods_dir(mod_dir):
+        return item.id in G.installed_items(mod_dir)
     return os.path.isfile(os.path.join(mod_dir, item.id + ".mod")) and \
         os.path.isdir(os.path.join(mod_dir, item.id))
 

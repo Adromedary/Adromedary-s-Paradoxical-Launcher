@@ -397,10 +397,10 @@ def _key(p):                            # accounts
     p.line((21, 12), (21, 15))
 
 
-def _about(p):                          # a crest
-    p.line((12, 3), (19.5, 6), (19, 13), (12, 21), (5, 13), (4.5, 6), close=True)
-    p.line((12, 8), (12, 15))
-    p.line((9, 10.5), (15, 10.5))
+def _about(p):                          # the app's mark: mod layers with a play button rising from them
+    p.line((12, 13.5), (20.5, 17), (12, 20.5), (3.5, 17), close=True)
+    p.line((3.5, 13), (12, 16.5), (20.5, 13))
+    p.line((9.5, 2.5), (16.5, 6.75), (9.5, 11), close=True)
 
 
 def _dlc(p):
@@ -422,7 +422,7 @@ ICONS = {
     "grid": _grid, "power": _power, "copy": _copy, "filter_off": _filter_off, "layers": _layers, "star": _star,
     "bars": _bars, "wand": _wand, "steam": _steam, "log": _log, "resume": _play,
     "scan": _scan, "update": _update, "bug": _bug, "broom": _broom, "image": _image, "chain": _chain,
-    "retry": _refresh, "crash": _bug, "palette": _palette, "key": _key, "crest": _about,
+    "retry": _refresh, "crash": _bug, "palette": _palette, "key": _key, "crest": _about, "logo": _about,
 }
 
 

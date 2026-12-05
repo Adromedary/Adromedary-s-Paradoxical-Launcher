@@ -8,7 +8,8 @@ from app.analysis import roles as R
 TOPICS = [
     ("Start here", [
         ("p", "Adromedary's Paradoxical Launcher finds mods for Paradox games (Crusader Kings III, Europa "
-              "Universalis IV and V, Stellaris, Hearts of Iron IV, Victoria 3, Imperator), downloads them, puts "
+              "Universalis IV and V, Stellaris, Hearts of Iron IV, Victoria 3, Imperator) and for Project Zomboid "
+              "(see Project Zomboid), downloads them, puts "
               "them where the game expects them, checks which ones clash, sorts them into a good load order and "
               "starts the game with them. You don't need the Paradox launcher, and you don't need to own the game "
               "on Steam to download mods: other sites are used when Steam can't help."),
@@ -40,7 +41,16 @@ TOPICS = [
         ("tip", "Rest the pointer on a button without text (arrows, undo, the moon, ?) to see what it does, "
                 "and right-click almost anything in a list for what you can do with it."),
     ]),
-    ("What's new in 2.2", [
+    ("What's new in 3.0", [
+        ("p", "Also in 3.0: any game with a Steam Workshop can be added (game menu > Add a game; see Other games), "
+              "with Browse, Catch, Library and a basic conflict check. Downloads on long lists keep going when a "
+              "site's human check isn't ticked, SteamCMD no longer hangs after a failed download, and the "
+              "Zomboid analysis was checked against a real collection of 330 mods (patches, hooks, roles)."),
+        ("p", "3.0 adds a second kind of game: Project Zomboid (Build 42 first). Browse, Catch, Library, Playsets, "
+              "Conflicts and Crashes all work for it, following the game's own rules for reading mods (see Project "
+              "Zomboid). Notifications are pop-ups now: they appear in the bottom-left corner over the window, so "
+              "the page never moves; short ones fade by themselves (hover to keep them), the ones that need you "
+              "stay until you answer. And one download at a time is the default (Catch has the slider)."),
         ("p", "2.2 is made for Crusader Kings III 1.21 (Florin) and Silk and Silver. It adds a DLC tab to turn DLC "
               "on and off like the official launcher (see DLC), and the conflict check knows 1.21: buildings in "
               "their new subfolders count as one set, the new folders (trade goods, roads, districts...) are named "
@@ -81,9 +91,12 @@ TOPICS = [
             "Playset: the list of mods Play starts the game with.",
             "Play: starts the game with that playset. The small arrow next to it: continue your last save, debug "
             "mode, only set the mod list without starting, open the game or mod folder, or the game's error log.",
-            "Rescan (the folder with a magnifier) reads the mod folder again; Check updates (the round arrow) "
-            "asks Steam which of your mods changed. Both work from every tab and grey out while busy.",
-            "The moon / sun button switches dark and light (with either palette), ? opens this help on the page "
+            "Rescan reads the mod folder again; Updates asks Steam which of your mods changed; Check (yellow) "
+            "checks the playset for conflicts, missing requirements and load-order problems, then opens the "
+            "Conflicts tab. They work from every tab and grey out while busy; on a narrow window they keep only "
+            "their icons.",
+            "The moon / sun button switches dark and light (Classic and Colorful; Neon is always dark), ? opens "
+            "this help on the page "
             "for the tab you're on, Settings holds the rest.",
             "The tabs: Browse (find mods), Catch (download), Library (what you have), Playsets (what you play "
             "with, in which order), Conflicts (what clashes) and Crashes (why the game crashed). A small number on a tab "
@@ -104,7 +117,8 @@ TOPICS = [
             "Sort: trending this week / month / year, most popular of all time, top rated, newest, recently "
             "updated.",
             "Mods / Collections: collections are ready-made packs of many mods; catching one catches all of "
-            "its mods.",
+            "its mods. Click a collection: its side panel ends with its own list of mods (✓ installed, • on the "
+            "catch list), each with Catch and Add to list, plus Catch all and Add all to the catch list.",
             "Game version: show everything, only mods marked for your version, or a specific version.",
             "Categories: click one to show only mods that have it (✓), click again to hide mods that have "
             "it (✗), a third time to turn it off. Clear filters resets everything.",
@@ -146,11 +160,16 @@ TOPICS = [
               "or IDs (mods or collections) into the box and they go on the catch list, nothing downloads yet; "
               "typed links go there with Add to list. Start (or Download all) downloads the catch list."),
         ("bullets", [
-            "A pasted collection is opened up into its mods on the catch list, each with its name from Steam.",
+            "A pasted collection becomes one entry on the catch list (\"Name · 34 mods\"). Click it to open it, "
+            "then ✕ the mods you don't want from it; ↓ on the collection downloads the mods left in it, ✕ on it "
+            "removes the whole collection.",
+            "Before downloading, the app looks up the mods each mod needs (several Workshop pages at a time, "
+            "\"Checking 12/90\" on the list). It never takes more than about a minute: whatever wasn't looked "
+            "up by then downloads anyway.",
             "The chain: each mod is tried on Steam first, then SkyMods, mod.io, Thunderstore, ModDB, GitHub "
             "and steamworkshop.download, until one has it. Steam is left out for games you don't own there. "
             "Settings > Download sites switches sites off or reorders them.",
-            "N at a time: how many mods download at once (1 to 5).",
+            "N at a time: how many mods download at once (1 to 5; 1 by default, the gentlest on download sites).",
             "Pause keeps what's downloaded so far; Resume continues each file where it stopped, even after "
             "closing the app. Cancel stops and throws partial downloads away.",
             "The queue shows each mod: Queued, Working (with %), Done, Have it (already installed, also when "
@@ -161,16 +180,24 @@ TOPICS = [
             "Downloads that didn't work show ↻ Retry: click it, or Retry failed above the queue for all of them.",
             "The catch list (right): the mods you added in Browse, from links, or with Catch All in Library. ↓ "
             "downloads one, ✕ removes it; Download all and Clear all work on the whole list. A mod stays listed "
-            "until it's installed, and the list is kept when you close the app.",
+            "until it's installed, and the list (with its collections) is kept when you close the app.",
             "Show log tells you step by step what happened. Mod folder opens it.",
             "Freshly downloaded mods are added to your active playset automatically (Settings > General).",
         ]),
         ("h", "\"Verify you are human\" (SkyMods)"),
         ("p", "SkyMods' file host shows a Cloudflare check on downloads. With the check window on (Settings > "
-              "General), the page opens in a small hidden browser window. If the check passes by itself you "
-              "see nothing; if it wants a click, the window appears and a yellow bar tells you. Tick the box "
-              "yourself (the app never does it for you) and it carries on. Unanswered for 5 minutes, SkyMods "
-              "is skipped for that run."),
+              "General), the page opens in a small hidden browser window that loads no ads, pop-ups or trackers. "
+              "Most checks pass by themselves and you see nothing; when one hangs, the page is opened once more "
+              "first. If it still wants a click, the window appears and a notification tells you. Tick the box "
+              "yourself (the app never does it for you) and it carries on."),
+        ("bullets", [
+            "Not there to tick it? After 5 minutes that mod moves on (the other sites still try it) and SkyMods "
+            "rests a little before its next check: 45 seconds, then longer each time it isn't ticked. A passed "
+            "check starts the count again. Long lists keep going on their own this way.",
+            "Mods whose check wasn't ticked get one more SkyMods try at the end of the run; only after several "
+            "misses in a row is SkyMods left for the rest of the run (Retry failed tries them again).",
+            "Closing the check window only hides it; the window is renewed every 25 downloads to stay light.",
+        ]),
     ]),
     ("Library: your mods", [
         ("p", "Every mod in the mod folder, with its picture and a role badge saying what kind of mod it is."),
@@ -178,6 +205,10 @@ TOPICS = [
             "Notes column: ⚠ shares files with another mod, ○ made for another game version, "
             "↻ a newer version is on the Workshop, ✗ its folder is missing. Playset column: ✓ on "
             "in the playset shown, \"off\" listed but turned off.",
+            "List or Panels (the two buttons at the end of the search row): a list with every detail in "
+            "columns, or big picture cards like Browse's, each with its game version, On / Off / Update / "
+            "Conflict and its role and size. Click, Ctrl- and Shift-click select; double-click opens its folder; "
+            "right-click has the same menu as the list.",
             "Search, the All / Conflicts / Updates / Version filters, the role filter and Sort narrow the list. "
             "Click a column heading to sort by it. Sort > Enabled first lists the mods turned on in the playset "
             "first (A to Z), then the ones turned off, then the rest.",
@@ -190,10 +221,10 @@ TOPICS = [
             "Automatic goes back to the app's own reading.",
             "Its buttons: Update (when there is one), Add to playset or In playset, Steam page, Open folder, "
             "Ignore conflicts (leaves it out of the shared-file warnings) and Delete (asks first).",
-            "Check updates (the round-arrow button at the top right, on every tab) asks Steam which mods "
+            "Updates (the button at the top, next to Play, on every tab) asks Steam which mods "
             "changed. Update downloads a mod's new version right away; Catch All puts every mod with an update "
             "on the catch list, to download from the Catch tab. The old copy is deleted only after the "
-            "new one is installed. Rescan (the folder button next to it) reads the mod folder again.",
+            "new one is installed. Rescan (the button next to it) reads the mod folder again.",
             "Right-click a mod for everything you can do with it; drag a column heading's edge to resize it "
             "(remembered).",
             "Ctrl/Shift-click several mods for bulk Update, Delete, Ignore, or adding to / removing from the "
@@ -226,9 +257,14 @@ TOPICS = [
             "too); Clear all rules (with the playset buttons on the left) removes every rule of the playset, "
             "after asking. Undo brings rules back.",
             "Right-click a mod, a playset or a mod below the list for everything you can do with it.",
-            "Not in this playset (below the list): installed mods that aren't in it. Double-click one, or select "
-            "some and press Add to playset; Filter finds one quickly; Add all takes them all. Drag the gap above "
-            "it to give it more or less room.",
+            "Search this playset (the box after the buttons, or Ctrl+F) shows only the mods whose name has what "
+            "you type; dragging waits until the search is cleared, the buttons still work.",
+            "Not in this playset (below the list): installed mods that aren't in it, with their role, the game "
+            "version they're made for, when they were added, where they came from (Steam, SkyMods, Workshop, "
+            "local) and how many files they share with mods that are on. Click one for its details (what it "
+            "needs, which mods it shares files with) and Add. Double-click one, or select some and press Add to "
+            "playset; Filter finds one quickly; Add all takes them all. Drag the gap above it to give it more or "
+            "less room.",
             "New / Copy / Rename / Delete manage playsets. The first one is made from what the game currently "
             "loads.",
             "Import brings in a playset from the Paradox launcher (or what the game loads now); Export writes "
@@ -270,7 +306,8 @@ TOPICS = [
     ("Conflicts", [
         ("p", "Everything that can go wrong between the mods that are on in your active playset, from serious "
               "to harmless. The list says what each conflict is and what solves it; click one for what you'll "
-              "notice in game, what to do, why, and the mods involved (with Show in playset and Turn off)."),
+              "notice in game, what to do, why, and the mods involved (with Show in playset, Turn off, and Remove, "
+              "which takes it out of the playset)."),
         ("h", "When the playset is checked"),
         ("p", "A check reads the mods of your active playset and works out every conflict between them. It runs "
               "when you press Check now (here or in Playsets), before Auto-sort, and when you press Play while "
@@ -396,6 +433,77 @@ TOPICS = [
         ("tip", "If the crash happened inside a graphics driver (the summary says so), update or reinstall the "
                 "driver before blaming mods."),
     ]),
+    ("Project Zomboid", [
+        ("p", "Pick Project Zomboid at the top (the app finds your Zomboid folder: C:\\Users\\<you>\\Zomboid). "
+              "Everything follows how the game itself reads mods (Build 42):"),
+        ("bullets", [
+            "Mods are listed from Zomboid\\mods, from Steam's Workshop downloads and from your own Workshop "
+            "upload folder (Zomboid\\Workshop), in the game's order. When the same mod ID is in two places the "
+            "game uses the first one found; the other copy is flagged (\"Same mod ID twice\").",
+            "A Workshop item can hold several mods (a full and a lite version, add-ons...): each one is its own row, "
+            "keyed by its mod ID, and Library groups them by Workshop item. Downloads install each into "
+            "Zomboid\\mods.",
+            "Build 42 mods keep their files in common\\ and version folders (42, 42.12...). The game uses the "
+            "highest version folder that isn't newer than your game; mods without one (Build 41 mods) aren't loaded "
+            "at all, and the app says so.",
+            "A mod whose required mods are missing isn't loaded either; required mods that are only turned off are "
+            "loaded anyway, before the mod.",
+            "Play writes your playset into Zomboid\\mods\\default.txt (main menu and new games), with the map order "
+            "(map mods before the game's own map). A save keeps its own mod list: tick \"Also put the playset on my "
+            "last save\" in Play's menu to write it there too (the app warns before removing mods from a running "
+            "save). Every file is backed up first (.work\\backups).",
+            "Playsets > Import reads the game's own lists: the main menu's, your mod manager presets, every save's "
+            "and your servers' (Server\\*.ini). Library can show any of them.",
+            "There's no DLC tab for this game.",
+        ]),
+        ("h", "What Conflicts checks"),
+        ("bullets", [
+            "Two mods shipping the same file: the game uses the copy of the mod loaded later, whole.",
+            "Two mods replacing the same game function (Lua) without calling the old one: only the last one loaded "
+            "works. A mod that keeps the old function and calls it (a hook) is fine, if the one that replaces it "
+            "loads first; Auto-sort does that.",
+            "The same item or recipe defined by two mods: the definition in the file whose name sorts last wins, "
+            "whatever the load order (vehicles merge).",
+            "Copies of the game's own files (and ones that look older than the current game's), the same tile "
+            "number in two mods, maps on the same cells, missing texture packs, clothing IDs used twice, the same "
+            "sandbox option, a mod emptying loot lists another adds to, translations of the same key.",
+            "Mods that say they're incompatible, two versions of one Workshop item, mods needing mods you don't "
+            "have, mods for another game version.",
+        ]),
+        ("bullets", [
+            "Mods that replace another mod's files on purpose (a patch or add-on: it requires that mod, its files "
+            "are named after it, or it patches many mods the same way, like Specific Loot for the KI5 cars) are "
+            "shown as patches, not clashes, and Auto-sort puts them after the mod they change.",
+            "Two copies of one mod from different Workshop items (a re-upload, a fork) are flagged as such.",
+            "Blocks the game adds up instead of replacing (vehicles, xuiskin) aren't conflicts.",
+        ]),
+        ("h", "Crashes"),
+        ("p", "The game keeps a log of every session (Zomboid\\Logs). A session that stops without the game's normal "
+              "shutdown line is a crash only when something shows it broke: Java's crash report (hs_err_pid*.log next "
+              "to the game) from that session, or an exception or fatal error at the end of the log. Closing the game "
+              "with Alt+F4 or Task Manager while it loads also skips the shutdown line, but leaves no such signs: "
+              "those sessions count as closed, not crashed. Lua errors name the mod they come from (\"| MOD: "
+              "name\"), so the suspects are usually clear; sessions that ended well clear the mods they had."),
+    ]),
+    ("Other games", [
+        ("p", "Any game with a Steam Workshop can be added: open the game menu at the top and choose Add a game. "
+              "Pick it from the list (or type its Steam app ID and Look up: the number in its Steam store or Workshop "
+              "address) and choose the folder the game reads its mods from."),
+        ("bullets", [
+            "Browse shows its Workshop; Catch downloads its mods from Steam (if you own it there), SkyMods and the "
+            "other sites, matched by the app ID, and installs each into its own folder in the mod folder (named "
+            "after the mod).",
+            "Library lists every folder in the mod folder as one mod. Playsets work as your own lists (the game "
+            "itself reads its mod folder: most load every mod there, some want mods turned on in their menu too).",
+            "Conflicts runs a basic check that works for any game: two mods with the same file (the same path in "
+            "their folders) whose contents differ. Code and data files rate higher than pictures and sounds; "
+            "identical copies don't count. A report for two mods shows the differences.",
+            "Play starts the game: through Steam when you own it there, else its program (found in the install "
+            "folder, or asked for once). Launch options from Settings > Games are added.",
+            "Settings > Games lists the games you added; Remove forgets one (its mods stay where they are).",
+            "There's no Crashes or DLC tab for these games.",
+        ]),
+    ]),
     ("Roles and icons", [
         ("p", "Every mod gets a role from clues, weighed together: what its files change (the most: how much it "
               "changes compared with the game, not just which folders it has), what its files prove (a new map, "
@@ -405,6 +513,9 @@ TOPICS = [
               "never makes one. A mod's details list the clues; you can always set the role yourself. The badge "
               "next to its picture shows it:"),
         ("roles", None),
+        ("p", "Project Zomboid mods have their own roles (from their files: Lua, scripts, maps, clothing, tiles, "
+              "sounds, what other mods need them for):"),
+        ("roles_pz", None),
         ("p", "\"Achievement-friendly\" in a mod's details means it changes nothing the game checksums, so "
               "Ironman and achievements keep working."),
     ]),
@@ -435,11 +546,13 @@ TOPICS = [
               "DLC tab left out."),
         ("p", "On Linux, a native copy of the game starts directly. A Windows copy run through Steam Play "
               "(Proton) is started by Steam (steam -applaunch), with the mod list already written for it."),
+        ("p", "Project Zomboid: Play writes Zomboid\\mods\\default.txt instead (and, if you ask, your last save's "
+              "mods.txt) and starts ProjectZomboid64. Debug mode adds -debug."),
         ("bullets", [
             "Before starting, it warns about missing mods and critical conflicts (you can still go ahead).",
             "The game's install folder is found through Steam and GOG. If it isn't, Play asks you once, or "
             "set it in Settings > Games.",
-            "A Steam copy of the game needs Steam running. If the game closes right away, a bar offers to start "
+            "A Steam copy of the game needs Steam running. If the game closes right away, a pop-up offers to start "
             "Steam.",
             "If you open the official launcher later and press Play there, it uses its own playset instead. "
             "Nothing breaks; just use one or the other.",
@@ -450,8 +563,13 @@ TOPICS = [
               "press Save."),
         ("bullets", [
             "General: where other games' mods go, skipping mods you already have, adding new mods to the active "
-            "playset, asking about the mods a mod needs, and the check window for \"verify you are human\".",
-            "Games: for each game, its install folder (Find looks for it) and \"I own it on Steam\".",
+            "playset, asking about the mods a mod needs, the check window for \"verify you are human\" and "
+            "blocking ads in it.",
+            "Games: for each game, its install folder (Find looks for it), \"I own it on Steam\" and launch "
+            "options: extra arguments Play adds (Paradox: -debug_mode...; Project Zomboid: Java options like "
+            "-Xmx8g or -agentlib:zbNative go before \"--\", game options like -nosteam after it, sorted for you).",
+            "Switching games at the top restarts the app straight into the new game (after asking), so every tab "
+            "starts fresh.",
             "Sorting: whether Auto-sort reads the mods' Workshop pages, \"mods for older game versions load "
             "first\", and showing all hidden conflicts again.",
             "Download sites: switch sites in the chain on or off and reorder them (at least one stays on). The "
@@ -460,9 +578,10 @@ TOPICS = [
             "optional.",
             "Storage: how much room cached pictures and Workshop pages may take before the app offers to clear "
             "them (100 MB to 10 GB, 250 MB to start with), and Clear now.",
-            "Appearance: the palette (Classic, or Colorful: warm parchment and royal tones, every tab in its "
-            "own colour, a heraldic ribbon under the top bar), light or dark, and Reset panel sizes. A new "
-            "palette applies after a restart, which the app offers to do.",
+            "Appearance: the palette (Classic; Colorful: warm parchment and royal tones, every tab in its "
+            "own colour, a heraldic ribbon under the top bar; Neon: glowing cyan and magenta on near-black, "
+            "sharp corners, outlined buttons and a lit tube under the top bar, always dark), light or dark, and "
+            "Reset panel sizes. A new palette applies after a restart, which the app offers to do.",
             "About: the version, What's new, the app's folder and the project page on GitHub.",
         ]),
     ]),
@@ -526,7 +645,7 @@ TOPICS = [
             "installed.json: what was installed from where.  updates.json: the last update check.",
             "not_found.txt: mods no site had, with each site's reason.  catch_list.json: your catch list.",
             "crash_history.json: every crash and every game that worked, with their mods (the Crashes tab uses it).",
-            "steamcmd\\: Valve's downloader.",
+            "steamcmd\\: Valve's downloader.  logs\\: the Catch log of each day (14 days kept).",
             ".work\\: downloads in progress and the resume queue, backups of the game's mod list, cached "
             "Workshop pages and pictures, the game's own definitions (read once per game version), facts\\ (what "
             "each mod defines and uses, read once per mod version), checks\\ (the saved checks of your last "
@@ -539,10 +658,78 @@ TOPICS = [
     ]),
 ]
 
-WHATS_NEW_INTRO = ("2.2 is ready for Crusader Kings III 1.21 and Silk and Silver, with a DLC tab like the official "
-                   "launcher's. Below it: 2.1's faster, rebuilt conflict check and what 2.0 brought.")
+WHATS_NEW_INTRO = ("3.0 adds Project Zomboid, with everything the Paradox games have (except DLC), and pop-up "
+                   "notifications that leave the window alone. Below: 2.2's DLC tab and 1.21 support, 2.1's "
+                   "faster conflict check and what 2.0 brought.")
 # (title, icon, lines); titles that name a tab use that tab's colour in the Colorful palette
 WHATS_NEW = [
+    ("New in 3.0: Project Zomboid", "sparkle", [
+        "Pick Project Zomboid at the top: mods from Zomboid\\mods, Steam's Workshop downloads and your Workshop "
+        "folder are listed the way the game sees them (Build 42 version folders, mod IDs, several mods in one "
+        "Workshop item, a mod ID installed twice).",
+        "Browse and Catch work for its Workshop (Build 41 / 42 tags tell what fits your game); downloads go into "
+        "Zomboid\\mods.",
+        "Playsets import the game's own lists (main menu, presets, saves, servers); Play writes default.txt with "
+        "the map order, and your last save's list if you ask. Backups first.",
+        "Conflicts read Lua, scripts, maps, tiles and translations: the same file in two mods, the same game "
+        "function replaced twice, items defined twice, tile numbers, overlapping maps, missing requirements, "
+        "Build 41 mods. Auto-sort follows require / loadModAfter and puts hooks after replacements.",
+        "Crashes read the game's session logs, where errors name their mod.",
+    ]),
+    ("New in 3.0: notifications and downloads", "sparkle", [
+        "Messages pop up in the bottom-left corner over the window instead of pushing the page down. Short ones "
+        "hide by themselves (hover to keep them); the ones that need an answer stay.",
+        "One download at a time is the default now (it was two); Catch's slider still allows up to five.",
+        "Download all on a long list starts quickly: the mods each mod needs are looked up several at a time, "
+        "for a minute at most, and no mod stays on \"Checking\".",
+        "Long lists download unattended: the check window blocks ads and pop-ups, an unticked human check only "
+        "pauses SkyMods for a while (and those mods get another try at the end) instead of stopping it.",
+        "A pasted collection is one entry on the catch list: open it and remove the mods you don't want.",
+    ]),
+    ("New in 3.0: a new look and handier tabs", "palette", [
+        "A Neon palette (Settings > Appearance): glowing cyan and magenta on near-black, sharp corners, outlined "
+        "buttons and a lit tube under the top bar. And a new app icon: mod layers with a play button.",
+        "Rescan, Updates and the new yellow Check (checks the playset for conflicts and opens the Conflicts tab) "
+        "are full buttons next to Play.",
+        "Library has a Panels view with picture cards, like Browse.",
+        "Playsets: a search box next to the buttons, and the \"Not in this playset\" list shows each mod's role, "
+        "game version, when it was added, where it came from and how many files it shares with the mods that "
+        "are on; click one for its details and Add.",
+        "Conflicts: Remove takes a mod out of the playset (Turn off only switches it off).",
+        "Browse: a collection's side panel ends with its own list of mods, each with Catch and Add to list, and "
+        "Catch all / Add all.",
+        "Add a game: the game list can be searched and scrolled.",
+    ]),
+    ("New in 3.0: any game", "sparkle", [
+        "Add any game with a Steam Workshop (game menu > Add a game): pick it or type its Steam app ID, and choose "
+        "its mod folder. Browse, Catch (Steam, SkyMods...), Library, Playsets and a basic conflict check (mods "
+        "shipping the same files) work for it.",
+    ]),
+    ("New in 3.0: steadier downloads", "download", [
+        "SteamCMD starts every run from a clean work folder (it used to try updating mods from files that had "
+        "been moved out, failed, then validated everything and sat there), reads its own log to see each result, "
+        "and is closed when it lingers after its last download or does nothing for 3 minutes.",
+        "SkyMods' search pages now have a human check too: when one address is blocked the other is tried, and an "
+        "unticked check only pauses SkyMods for a while.",
+        "Everything the Catch log shows is also written to logs\\launcher_<date>.log next to the app.",
+    ]),
+    ("New in 3.0: smarter Zomboid checks", "conflicts", [
+        "Lua files saved with Windows line ends hid their hooks (\"keeps the old function\"): those mods showed "
+        "as replacing functions outright. Read right now, as are hooks written ISFoo[\"bar\"].",
+        "Patches and add-ons replacing their base mod's files are recognised (and sorted after it); copies of one "
+        "mod from two Workshop items are flagged; xuiskin blocks aren't conflicts; a mod removing its own event "
+        "handler no longer looks like it removes another mod's.",
+        "Better roles: vehicle add-ons and variants, loot packs, weapon packs, model and shader mods.",
+        "Closing the game with Alt+F4 while it loads no longer counts as a crash.",
+    ]),
+    ("New in 3.0: Browse, games, launch options", "sparkle", [
+        "\"Hide mods I have\" now fills every page with 30 mods you don't have, reading further into Steam's "
+        "results as needed, instead of showing what's left of each page.",
+        "Category chips keep their spacing (they could squeeze together on Windows).",
+        "Switching games restarts the app into the new game, after asking, so everything starts fresh.",
+        "Settings > Games: launch options for each game, added when you press Play (Project Zomboid's Java "
+        "options go before \"--\" automatically).",
+    ]),
     ("New in 2.2: DLC tab", "dlc", [
         "Every installed DLC as a card with its picture and kind; switch any of them off (or all at once), "
         "like in the official launcher. The choice goes into dlc_load.json and is written again when you press "
@@ -653,5 +840,8 @@ WHATS_NEW = [
 ]
 
 
-def role_lines():
+def role_lines(zomboid=False):
+    if zomboid:
+        from app.analysis import pz
+        return [(r, f"{r.name}: {r.blurb}.") for r in pz.PZ_ROLES]
     return [(r, f"{r.name}: {r.blurb}.") for r in R.ROLES]

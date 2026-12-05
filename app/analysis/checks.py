@@ -43,6 +43,22 @@ def check_set(all_mods, enabled_keys):
     on = [k for k in enabled_keys if k in by]
     on_set = set(on)
     out = [by[k] for k in on]
+    if any(getattr(m, "kind", "") == "zomboid" for m in out):
+        # Project Zomboid: required mods by ID (the game loads them anyway), patches requiring enabled mods
+        want = set()
+        todo = list(on)
+        while todo:
+            m = by[todo.pop()]
+            for rid in getattr(m, "require", []):
+                if rid in by and rid not in on_set and rid not in want:
+                    want.add(rid)
+                    todo.append(rid)
+        for m in by.values():
+            req = getattr(m, "require", [])
+            if m.key not in on_set and m.key not in want and req and all(r in on_set or r in want for r in req) and \
+                    not getattr(m, "shadowed_by", ""):
+                want.add(m.key)
+        return out + [by[k] for k in sorted(want)]
     names = {}
     for k in on:
         names[A.clean_title(by[k].name).lower()] = k
@@ -107,6 +123,9 @@ class _Unpickler(legacy.Unpickler):
 
 def dump_analysis(an):
     """Bytes of an analysis without the mods' facts (those are in the FactStore)."""
+    if getattr(an, "engine", "") in ("zomboid", "generic"):    # pickled whole (mods by key)
+        from app.analysis import pz
+        return pz.dump(an)
     combo = {}
     for k, f in an.facts.items():
         combo[k] = {n: v for n, v in f.__dict__.items() if n not in _BASE_FIELDS and n not in A.READ_FIELDS}
@@ -120,6 +139,9 @@ def dump_analysis(an):
 def load_analysis(data, mods_by_key, store, van, wids=None):
     """An analysis back from dump_analysis: each mod's facts from the store (None when a mod isn't there
     any more, or its facts were forgotten: then the check has to run again)."""
+    if data[:4] == b"PZ1\n":
+        from app.analysis import pz
+        return pz.load(data, mods_by_key)
     buf = io.BytesIO(data)
     keys = legacy.load(buf)
     facts = {}

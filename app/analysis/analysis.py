@@ -2424,6 +2424,12 @@ def playset_issues(an, enabled, game_version="", installed=None):
     """Problems of one playset: pair problems between its enabled mods, problems of each mod on its own,
     plus what the set itself lacks (declared dependencies, mods it really builds on, requirements on
     Workshop pages)."""
+    if getattr(an, "engine", "") == "zomboid":
+        from app.analysis import pz
+        return pz.playset_issues(an, enabled, game_version, installed)
+    if getattr(an, "engine", "") == "generic":
+        from app.analysis import generic
+        return generic.playset_issues(an, enabled, game_version, installed)
     keys = [k for k in enabled if k in an.facts]
     on = set(keys)
     by = an.facts

@@ -15,3 +15,5 @@ downloads/
 crash_history.json
 .venv/
 .build-venv/
+logs/
+dumps/

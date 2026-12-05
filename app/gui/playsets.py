@@ -35,6 +35,7 @@ class PlaysetsPage(ctk.CTkFrame):
         self.pending_sort = False
         self.by_row, self.extra_rows = {}, {}
         self._drag = None
+        self._focus = "order"          # which list the detail pane describes: "order" or "extra"
         self.loaded_for = None
         self.dirty = False
         self.grid_columnconfigure(0, weight=1)
@@ -99,6 +100,12 @@ class PlaysetsPage(ctk.CTkFrame):
         self.onoff_btn.pack(side="left", padx=(10, 2))
         self.remove_btn = button(tb, "Remove", self.remove_selected, width=82, icon_name="minus", icon_size=13)
         self.remove_btn.pack(side="left", padx=2)
+        self.find = ctk.CTkEntry(tb, placeholder_text="Search this playset", height=30, width=150, fg_color=CARD,
+                                 border_color=BORDER, text_color=TEXT, font=font(12))
+        self.find.pack(side="left", fill="x", expand=True, padx=(12, 0))
+        self.find.bind("<KeyRelease>", lambda e: self._find_changed())
+        self.find.bind("<Escape>", lambda e: (self.find.delete(0, "end"), self._find_changed()))
+        clearable(self.find, self._find_changed)
         tb.bind("<Configure>", self._toolbar_fit)
         tl = ctk.CTkFrame(mid, fg_color="transparent")
         tl.grid(row=1, column=0, sticky="ew", pady=(6, 4))
@@ -125,11 +132,12 @@ class PlaysetsPage(ctk.CTkFrame):
         t.bind("<ButtonPress-1>", self._press, add="+")
         t.bind("<B1-Motion>", self._motion, add="+")
         t.bind("<ButtonRelease-1>", self._release, add="+")
-        t.bind("<<TreeviewSelect>>", lambda e: self.show_detail())
+        t.bind("<<TreeviewSelect>>", lambda e: self._order_selected())
         t.bind("<space>", lambda e: (self.toggle_selected(), "break")[1])
         t.bind("<Alt-Up>", lambda e: (self.move_selected(-1), "break")[1])
         t.bind("<Alt-Down>", lambda e: (self.move_selected(1), "break")[1])
         t.bind("<Delete>", lambda e: self.remove_selected())
+        t.bind("<Control-f>", lambda e: (self.find.focus_set(), "break")[1])
         for ev in RIGHT_CLICK:
             t.bind(ev, self._order_context, add="+")
         ex = ctk.CTkFrame(bottom, fg_color="transparent")
@@ -144,11 +152,15 @@ class PlaysetsPage(ctk.CTkFrame):
         clearable(self.extra_search, self._render_extra)
         button(ex, "Add all", self.add_all_extra, height=26, width=80).grid(row=0, column=2, padx=(0, 4))
         button(ex, "Add to playset", self.add_extra, height=26, icon_name="up", icon_size=13).grid(row=0, column=3)
-        self.extra = Tree(bottom, [("name", "Installed, not in this playset (double-click to add)", 380, "w", True),
-                                   ("role", "Role", 150, "w", False), ("info", "Size", 80, "e", False)],
-                          main="name", drop=("info", "role"), min_main=200, key="playsets.extra")
+        self.extra = Tree(bottom, [("name", "Installed, not in this playset (double-click to add)", 300, "w", True),
+                                   ("role", "Role", 140, "w", False), ("made", "Made for", 80, "w", False),
+                                   ("added", "Added", 100, "w", False), ("source", "From", 86, "w", False),
+                                   ("clash", "Shares files", 92, "w", False), ("info", "Size", 74, "e", False)],
+                          main="name", drop=("source", "added", "info", "clash", "made", "role"), min_main=200,
+                          key="playsets.extra")
         self.extra.grid(row=1, column=0, sticky="nsew")
         self.extra.tree.bind("<Double-1>", lambda e: self.add_extra())
+        self.extra.tree.bind("<<TreeviewSelect>>", lambda e: self._extra_selected())
         for ev in RIGHT_CLICK:
             self.extra.tree.bind(ev, self._extra_context, add="+")
             self.plist.tree.bind(ev, self._plist_context, add="+")
@@ -170,7 +182,7 @@ class PlaysetsPage(ctk.CTkFrame):
 
     def _toolbar_fit(self, e):
         """On a narrow middle pane the On/off and Remove buttons keep only their icons."""
-        narrow = e.width < 520 * (e.width / max(1, units(e.width)))
+        narrow = e.width < 700 * (e.width / max(1, units(e.width)))   # leaves the search box room
         if narrow == getattr(self, "_narrow", None):
             return
         self._narrow = narrow
@@ -375,11 +387,17 @@ class PlaysetsPage(ctk.CTkFrame):
         gv = self.app.game_version()
         an = self.an
         n_on = 0
+        q = self.find_text()
+        shown = 0
         for row_i, (k, on) in enumerate(self.entries):
             m = have.get(k)
             if on and m:
                 n_on += 1
             name = m.name if m else f"{k} (not installed)"
+            if q and q not in name.lower() and q not in k.lower():
+                continue
+            row_i = shown
+            shown += 1
             r_ = self.app.role_of(k)
             role = r_.role if r_ else R.UNKNOWN
             files, tag = "", ""
@@ -418,7 +436,8 @@ class PlaysetsPage(ctk.CTkFrame):
             self.by_row[rid] = k
             if k in sel:
                 t.selection_add(rid)
-        self.title.configure(text=self._title_text())
+        self.title.configure(text=self._title_text() + (f"  ·  {shown} match \"{self.find.get().strip()}\""
+                                                        if q else ""))
         self._render_extra()
         if not self._drag:
             self.show_detail()
@@ -435,17 +454,56 @@ class PlaysetsPage(ctk.CTkFrame):
         t.delete(*t.get_children())
         self.extra_rows.clear()
         listed = {k for k, _ in self.entries}
+        on = {k for k, e in self.entries if e}
         extra = sorted((m for m in self.app.mods if m.key not in listed), key=lambda m: m.name.lower())
         n_all = len(extra)
         q = self.extra_search.get().strip().lower()
-        if q:
-            extra = [m for m in extra if q in m.name.lower()]
-        for i, m in enumerate(extra):
+        roles = {}
+        for m in extra:
             r_ = self.app.role_of(m.key)
-            role = r_.role.name if r_ else ""
-            rid = t.insert("", "end", values=(m.name, role, modscan.human_size(m.size)), tags=("odd",) if i % 2 else ())
+            roles[m.key] = r_.role.name if r_ else ""
+        if q:
+            extra = [m for m in extra if q in m.name.lower() or q in roles[m.key].lower()]
+        gv = self.app.game_version()
+        reg = self.app.registry()
+        from app.online import workshop as W
+        for i, m in enumerate(extra):
+            fit = V.compatible(m.supported, gv)
+            made = (VER_ICON + " " if fit is False else "") + (m.supported or "")
+            clash = sum(1 for o in m.conflicts if o.key in on) if m.conflicts else 0
+            tag = "version" if fit is False else ""
+            rid = t.insert("", "end", values=(m.name, roles[m.key], made, W.ago(m.installed_at or m.mtime),
+                                              self.source_of(m, reg), f"{clash} on" if clash else "",
+                                              modscan.human_size(m.size)),
+                           tags=tuple(x for x in (tag, "odd" if i % 2 else "") if x))
             self.extra_rows[rid] = m.key
-        self.extra_lbl.configure(text=f"Not in this playset ({n_all})")
+        self.extra_lbl.configure(text=f"Not in this playset ({n_all})" if not q else
+                                 f"Not in this playset ({len(extra)} of {n_all})")
+
+    @staticmethod
+    def source_of(m, reg):
+        """Where a mod came from, in a word: the download site that caught it, the Workshop, or local."""
+        src = reg.get(os.path.splitext(m.key)[0], {}).get("source", "") if reg else ""
+        if src:
+            return {"steam": "Steam", "steamcmd": "Steam", "skymods": "SkyMods"}.get(src.lower(), src.title())
+        if getattr(m, "remote_id", "") or getattr(m, "workshop_id", ""):
+            return "Workshop"
+        return "Local"
+
+    def _order_selected(self):
+        self._focus = "order"
+        self.show_detail()
+
+    def _extra_selected(self):
+        if self.extra.tree.selection():
+            self._focus = "extra"
+            self.show_detail()
+
+    def _find_changed(self):
+        self.render_order()
+
+    def find_text(self):
+        return self.find.get().strip().lower()
 
     def selected_keys(self):
         return [self.by_row[r] for r in self.order.tree.selection() if r in self.by_row]
@@ -455,6 +513,12 @@ class PlaysetsPage(ctk.CTkFrame):
         self.dp.request(self._detail)
 
     def _detail(self):
+        if self._focus == "extra":
+            keys = [self.extra_rows[r] for r in self.extra.tree.selection() if r in self.extra_rows]
+            if keys:
+                self._extra_detail(keys)
+                return
+            self._focus = "order"
         d = self.dp
         keys = self.selected_keys()
         if len(keys) != 1:
@@ -699,6 +763,75 @@ class PlaysetsPage(ctk.CTkFrame):
             None,
             ("Delete", "trash", lambda: lib.delete_mods([m]), m is not None)])
 
+    def _extra_detail(self, keys):
+        """A mod that isn't in the playset: what it is, what it would bring, and Add."""
+        d = self.dp
+        have = self.mods_by_key()
+        mods = [have[k] for k in keys if k in have]
+        if len(mods) != 1:
+            d.message(f"{len(keys)} installed mods selected that aren't in this playset. Add them with \"Add to "
+                      "playset\" or a double-click; they go at the bottom and Auto-sort can place them.")
+            return
+        m = mods[0]
+        r_ = self.app.role_of(m.key)
+        role = r_.role if r_ else R.UNKNOWN
+        gv = self.app.game_version()
+        from app.online import workshop as W
+        d.begin()
+        if icons.available():
+            path = self.app.thumb(m)
+            d.picture(icons.hero(path, role, 512), key=("lib", m.key, path))
+        d.accent(role.color if r_ else MUTED)
+        d.heading(m.name, f"Not in \"{self.name}\"  \u00B7  {modscan.human_size(m.size)}  \u00B7  "
+                          f"{len(m.files)} files")
+        chips = []
+        if r_:
+            chips.append((role.name, TEXT, CARD_HI, None, badge_image(role, 16) if icons.available() else None))
+        fit = V.compatible(m.supported, gv)
+        if fit is False:
+            chips.append((f"Made for {m.supported}", INFO, INFO_SOFT, None, None))
+        elif fit and m.supported:
+            chips.append((f"Fits {V.clean(gv)}", OK, OK_SOFT, None, None))
+        d.chips(chips[:3])
+        lib = self.app.library
+        d.actions([("Add to playset", lambda: self.add_keys([m.key]), "plus", "primary"),
+                   ("Add, turned off", lambda: self.add_keys([m.key], enabled=False), "power", "normal"),
+                   ("Open folder", lambda: lib.open_mod(m), "folder", "normal")])
+        t = d.text
+        t.h("About it")
+        rows = [("Version", m.version or "not given"), ("Made for", m.supported or "not given"),
+                ("From", self.source_of(m, self.app.registry())),
+                ("Added", W.ago(m.installed_at or m.mtime) or "unknown"),
+                ("Changed", W.ago(m.mtime) or "unknown")]
+        for label, val in rows:
+            t.p(f"{label}:  ", "muted")
+            t.add(str(val))
+        if r_ and getattr(r_, "why", ""):
+            t.p(r_.why, "muted", "small")
+        on = {k for k, e in self.entries if e}
+        names = {mm.name.lower(): mm for mm in self.app.mods}
+        deps = [dep for dep in (m.dependencies or [])]
+        if deps:
+            t.h("Needs")
+            for dep in deps:
+                mm = names.get(str(dep).lower()) or have.get(dep)
+                state = ("on in this playset" if mm is not None and mm.key in on else
+                         "installed, not on" if mm is not None else "not installed")
+                t.bullet(f"{dep}  ({state})", "ok" if state.startswith("on") else "warn",
+                         mark="\u2713" if state.startswith("on") else "\u2717")
+        clash = [(o, paths) for o, paths in (m.conflicts or {}).items() if o.key in on]
+        if clash:
+            t.h("Shares files with mods that are on here")
+            for o, paths in sorted(clash, key=lambda x: -len(x[1]))[:8]:
+                t.bullet(f"{o.name}: {len(paths)} file{'s' if len(paths) != 1 else ''}", "warn")
+            t.p("Shared files aren't always a problem (patches and compatches share on purpose); a check after "
+                "adding it says which ones are.", "faint", "small")
+        elif m.files:
+            t.p("Shares no files with the mods that are on in this playset.", "ok", "small")
+        t.p("")
+        t.link("Show in Library", lambda: self.app.show_in_library(m.key), "small")
+        d.end()
+
     def _extra_context(self, e):
         t = self.extra.tree
         if not self._row_at(t, e, self.extra_rows):
@@ -742,6 +875,8 @@ class PlaysetsPage(ctk.CTkFrame):
             k = self.by_row.get(row)
             self.change(entries=[(kk, (not on) if kk == k else on) for kk, on in self.entries])
             return "break"
+        if self.find_text():                      # rows are hidden: dragging would drop them in odd places
+            return
         keys = self.selected_keys() if row in t.selection() and not (e.state & 0x5) else None
         self._drag = {"keys": keys, "moved": False, "start": list(self.entries)}
 

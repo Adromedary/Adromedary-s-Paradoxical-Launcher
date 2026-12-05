@@ -344,7 +344,8 @@ class ConflictsPage(ctk.CTkFrame):
     def _mods_text(self, t, i, an):
         have = {m.key: m for m in self.app.mods}
         t.h("Mods involved")
-        turn_off = i.kind not in ("identical", "hook", "integration", "merged", "version", "optional", "shared_code")
+        turn_off = i.kind not in ("identical", "hook", "integration", "merged", "version", "optional", "shared_code",
+                                    "patch_override")
         for k in i.mods:
             f = an.facts.get(k)
             m = have.get(k)
@@ -359,6 +360,8 @@ class ConflictsPage(ctk.CTkFrame):
             if turn_off:
                 t.add("    ·    ", "faint")
                 t.link("Turn off", lambda k=k: self.app.playsets.set_enabled([k], False))
+            t.add("    ·    ", "faint")
+            t.link("Remove", lambda k=k: self.remove_from_playset(k))
 
     def _compat_text(self, t, i, pair):
         t.h("Compatch on the Workshop", small=True)
@@ -453,7 +456,7 @@ class ConflictsPage(ctk.CTkFrame):
                                             filetypes=[("Markdown", "*.md"), ("Text", "*.txt")])
         if not path:
             return
-        van = A.vanilla_for(self.app.game_install()) if self.app.game_install() else None
+        van = self.app._van() if self.app.game_install() else None
         text = RP.build(an, pair_issues, ka, kb, [k for k, on in self.app.playsets.entries if on],
                         self.app.game(), self.app.game_version(), van, APP_NAME)
         try:
@@ -487,8 +490,22 @@ class ConflictsPage(ctk.CTkFrame):
             ("Show in playset", "playsets", [(n, None, lambda k=k: self.app.show_in_playset(k)) for k, n in names]),
             ("Turn off", "power", [(n, None, lambda k=k: self.app.playsets.set_enabled([k], False))
                                    for k, n in names]),
+            ("Remove from the playset", "minus", [(n, None, lambda k=k: self.remove_from_playset(k))
+                                                  for k, n in names]),
             None,
             ("Show it again" if hidden else "Hide this conflict", "filter_off", lambda: self.set_hidden(i, not hidden))])
+
+    def remove_from_playset(self, key):
+        """Take a mod out of the active playset (it stays installed; Undo on the Playsets tab brings it back)."""
+        ps = self.app.playsets
+        if key not in {k for k, _ in ps.entries}:
+            self.app.toast("That mod isn't in this playset any more.", color=MUTED)
+            return
+        an = self.app.analysis
+        name = an.facts[key].name if an and key in an.facts else key
+        ps.remove_keys([key])
+        self.app.toast(f"Removed \"{name}\" from the playset \"{ps.name}\" (it's still installed).",
+                       action=("Undo", ps.do_undo))
 
     def _copy(self, items):
         copy_text(self, "\n".join(str(x) for x in items))

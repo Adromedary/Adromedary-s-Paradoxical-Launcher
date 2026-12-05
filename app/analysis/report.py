@@ -215,6 +215,12 @@ def _slug(s):
 
 def build(an, issues, ka, kb, order=(), game="", game_version="", van=None, app_name=""):
     """The report for the pair (ka, kb) as Markdown text. issues: their problems in the current playset."""
+    if getattr(an, "engine", "") == "zomboid":
+        from app.analysis import pz_report
+        return pz_report.build(an, issues, ka, kb, order, game, game_version, van, app_name)
+    if getattr(an, "engine", "") == "generic":
+        from app.analysis import generic
+        return generic.build_report(an, issues, ka, kb, order, game, game_version, van, app_name)
     global _BUDGET
     _BUDGET = _Budget()
     fa, fb = an.facts[ka], an.facts[kb]

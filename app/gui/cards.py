@@ -38,6 +38,8 @@ PILL = {  # kind -> (background, text)
     "fit": ((19, 134, 90, 225), (255, 255, 255, 255)),
     "old": ((106, 90, 205, 225), (255, 255, 255, 255)),
     "plain": ((15, 19, 26, 185), (235, 240, 248, 255)),
+    "warn": ((214, 130, 0, 240), (255, 255, 255, 255)),
+    "off": ((70, 78, 96, 225), (235, 240, 248, 255)),
 }
 
 
@@ -210,12 +212,15 @@ def _pill(d, x, y, text, kind, size, icon_name=None, right=False):
 
 
 def render(item, picture_path, version_text, version_kind, status_text, status_kind, selected, side,
-           placeholder=(52, 62, 82), ring=(37, 99, 217), stars=0, votes=0, subs="", meta=""):
-    """The card for one Workshop item as an RGBA image of side x side pixels."""
+           placeholder=(52, 62, 82), ring=(37, 99, 217), stars=0, votes=0, subs="", meta="", foot=None,
+           corner=None):
+    """The card for one Workshop item (or an installed mod) as an RGBA image of side x side pixels.
+    foot: a line of text in place of the rating and subscribers (the Library's cards). corner: radius."""
     if Image is None:
         return None
     key = (item.id, picture_path and os.path.getmtime(picture_path) if picture_path and
-           os.path.isfile(picture_path) else 0, version_text, status_text, selected, side, ring, meta, subs)
+           os.path.isfile(picture_path) else 0, version_text, status_text, selected, side, ring, meta, subs, foot,
+           corner)
     with _lock:
         if key in _cache:
             return _cache[key]
@@ -229,7 +234,8 @@ def render(item, picture_path, version_text, version_kind, status_text, status_k
             base = None
     if base is None:
         base = Image.new("RGBA", (S, S), placeholder + (255,))
-        g = glyphs.draw("layers" if item.is_collection else "browse", S // 3, "#9aa6bd")
+        g = glyphs.draw(getattr(item, "glyph", None) or ("layers" if item.is_collection else "browse"), S // 3,
+                        "#9aa6bd")
         if g is not None:
             base.alpha_composite(g, ((S - g.size[0]) // 2, int(S * 0.2)))
     shade = Image.new("RGBA", (S, S), (6, 9, 15, 255))
@@ -263,7 +269,9 @@ def render(item, picture_path, version_text, version_kind, status_text, status_k
     # rating: drawn stars, then subscribers
     x = m
     st = max(8, int(sf.size * 0.95))
-    if stars > 0:
+    if foot is not None:
+        _draw(d, (x, y), (_wrap(foot, sf, sf.size, S - 2 * m, 1) or [""])[0], sf, sf.size, (205, 213, 228, 255))
+    elif stars > 0:
         for i in range(5):
             g = glyphs.draw("star", st, "#ffcb47" if i < stars else "#6b7385")
             if g is not None:
@@ -274,14 +282,14 @@ def render(item, picture_path, version_text, version_kind, status_text, status_k
         x = _draw(d, (x, y), "few votes  ", sf, sf.size, (170, 180, 198, 255))
     else:
         x = _draw(d, (x, y), "not rated  ", sf, sf.size, (170, 180, 198, 255))
-    if subs:
+    if subs and foot is None:
         g = glyphs.draw("download", st, "#cdd5e4")
         if g is not None:
             base.alpha_composite(g, (int(x), int(y + (sh - st) / 2 - 1)))
             x += st + 3
         _draw(d, (x, y), subs, sf, sf.size, (205, 213, 228, 255))
     # rounded corners and the selection ring
-    r = max(10, S // 14)
+    r = max(10, S // 14) if corner is None else corner
     mask = Image.new("L", (S, S), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, S - 1, S - 1), radius=r, fill=255)
     out = Image.new("RGBA", (S, S), (0, 0, 0, 0))

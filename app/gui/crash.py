@@ -152,16 +152,25 @@ class CrashPage(ctk.CTkFrame):
         md = self.app.mod_dir()
         return LA.data_dir_of(md) if md else ""
 
+    def cm(self):
+        """The crash reader for this game: crash.py (Paradox crash folders) or pz_crash.py (Zomboid logs)."""
+        from app.games import is_zomboid
+        if is_zomboid(self.app.game()):
+            from app.analysis import pz_crash
+            return pz_crash
+        return C
+
     def refresh(self):
         dd = self.data_dir()
-        self.crashes = C.find_crashes(dd) if dd else []
+        CM = self.cm()
+        self.crashes = CM.find_crashes(dd) if dd else []
         if dd:
             try:
                 if self.history.refresh(dd, self.crashes):
                     self.results.clear()             # a new crash or a game that worked changes every reading
             except Exception:
                 pass
-        sess = C.Session(dd) if dd else None
+        sess = CM.Session(dd) if dd else None
         self.session = sess if sess and "error.log" in sess.logs else None
         labels = [self._label(c) for c in self.crashes] + ([SESSION] if self.session else [])
         self.pick.configure(values=labels or ["No crashes"])
@@ -215,6 +224,8 @@ class CrashPage(ctk.CTkFrame):
                 self.app.crash_badge()
         for b in (self.folder_btn, self.del_btn):
             b.configure(state="disabled" if crash.is_session else "normal")
+        if not getattr(crash, "deletable", True):          # a Zomboid session log: the game keeps those itself
+            self.del_btn.configure(state="disabled")
         r = self.results.get(crash.folder)
         if r is None:
             self._summary_wait(crash)
@@ -239,15 +250,16 @@ class CrashPage(ctk.CTkFrame):
         keys = [k for k, on in self.app.playsets.entries if on]
         gv = self.app.game_version()
         hidden = self.app.conflicts.is_hidden
+        CM = self.cm()
 
         def work():
             try:
-                van = A.vanilla_for(gi) if gi else None
-                res = C.analyse(crash, an, van, keys, gv, hidden, history=self.history)
+                van = (A.vanilla_for(gi) if CM is C else None) if gi else None
+                res = CM.analyse(crash, an, van, keys, gv, hidden, history=self.history)
             except Exception as e:                                     # never take the tab down
                 res = C.Result(crash)
                 res.error = f"Couldn't read this crash ({e})."
-            self.after(0, lambda: self._done(crash, res))
+            self.app.q.put(("call", lambda: self._done(crash, res)))
         threading.Thread(target=work, daemon=True).start()
 
     def _done(self, crash, res):
@@ -324,7 +336,9 @@ class CrashPage(ctk.CTkFrame):
             self.sum_title.configure(text=f"{what}, {_when(c.when)}" +
                                      (f", {r.duration} after it started" if r.duration else "") + ".")
             bits = []
-            if c.exception:
+            if c.exception and not c.exception_name:
+                bits.append(c.exception_plain)
+            elif c.exception:
                 bits.append(f"{c.exception_name.capitalize()} in {c.module or 'the game'}: {c.exception_plain}")
             if c.driver:
                 bits.append(f"It crashed inside the {c.driver}: update or reinstall it before looking at mods.")
@@ -520,8 +534,20 @@ class CrashPage(ctk.CTkFrame):
                     t.bullet(f"{C.KINDS[k][1]}: {r.by_kind[k]:,}", "bold" if C.KINDS[k][0] >= 3 else "muted")
             if r.vanilla_errors:
                 t.p(f"{r.vanilla_errors:,} of them are in the game's own files (often caused by mods that add "
-                    "portrait genes or change what those files use).", "faint", "small")
+                    "portrait genes or change what those files use)." if self.cm() is C else
+                    f"{r.vanilla_errors:,} of them name no mod (the game's own code, often running a mod's item or "
+                    "recipe).", "faint", "small")
         t.h("How this works", small=True)
+        if self.cm() is not C:
+            t.p("Project Zomboid keeps a log of every session (Zomboid\\Logs). A session that ends without the "
+                "game's \"GameThread exited\" line crashed or was killed. Lua errors name the mod of every step "
+                "(\"| MOD: name\"), so the app counts each mod's errors, weighs them by kind and gives the last ones "
+                "before the end more weight; the playset's conflicts and missing required mods join in. It also "
+                "remembers every session and the mods it loaded: a mod that was in a game that ended well (and "
+                "hasn't changed since) is cleared. It's strong evidence, not proof: Find the culprit settles it.",
+                "muted", "small")
+            d.end()
+            return
         t.p("The game's crash report can't name a mod, so the app reads the session's error log: every error is "
             "traced to the mod whose file it points at (the copy the game really loaded) and weighed by kind (files "
             "that don't load count most, missing pictures and texts hardly at all). Errors in the last moments "
@@ -551,7 +577,7 @@ class CrashPage(ctk.CTkFrame):
 
     def delete_crash(self):
         c = self.current
-        if c is None or c.is_session:
+        if c is None or c.is_session or not getattr(c, "deletable", True):
             return
         if not messagebox.askyesno(APP_NAME, f"Delete this crash's folder ({_mb(c.size)})?\n\n{c.folder}\n\nIt holds "
                                              "the logs, a memory dump and a copy of your last save from that "
@@ -672,7 +698,7 @@ class CrashPage(ctk.CTkFrame):
         on = [k for k, e in st.get("entries", []) if e and k not in off]
         if crashed:
             c = self.new_crash_since_round()
-            stage = C.crash_stage(c)[0] if c is not None else ""
+            stage = self.cm().crash_stage(c)[0] if c is not None else ""
         else:
             stage = "play"
         try:

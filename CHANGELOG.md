@@ -1,5 +1,158 @@
 # Changelog
 
+## 3.0 (2026-12-01)
+
+Project Zomboid, pop-up notifications, one download at a time.
+
+### Project Zomboid
+* A second kind of game (`app/games/`): Paradox games work as before; Project Zomboid has its own rules, taken
+  from the game's code (Build 42.22).
+* Mods from `Zomboid\mods`, Steam's Workshop downloads (`workshop\content\108600\<id>\mods`) and your own
+  `Zomboid\Workshop` upload folder, in the game's search order (Workshop, Steam, mods). The same mod ID twice:
+  the first copy wins, the other is listed and flagged.
+* Build 42 layout: `common\` plus version folders; the version folder used is the highest one not newer than the
+  game (and not older than 42.0); its files win over common's. Build 41 mods are listed but marked as not loading.
+* `mod.info` read exactly like the game (including its quirks): require, incompatible, loadModAfter/Before,
+  versionMin/Max, pack, tiledef (100-8189), category. Each mod is keyed by its mod ID.
+* Library, Playsets, Conflicts, Crashes, Browse, Catch and updates work; the DLC tab is hidden.
+* Playsets import the main menu's list (default.txt), the game's presets, every save's mods.txt and servers'
+  `Mods=`; Library can show any of them.
+* Play writes `mods\default.txt` (mods in order, map mods before `Muldraugh, KY`), empties `mods\loaded.txt`,
+  and on request the last save's `mods.txt` (asks before removing mods from a running save); backups first.
+  Debug mode passes `-debug`. The game's folder is also found from its log (`java.home`).
+* Catch installs every mod folder of a download (`mods\<X>`, `Contents\mods\<X>`, bare) into `Zomboid\mods`, with
+  a `.pmc-source` note for its Workshop ID. Browse understands the Build 41 / Build 42 tags.
+* Conflicts: same file in two mods (whole-file, later wins; merged files like translations, sandbox options,
+  fileGuidTable.xml and registries.lua excluded), the same game function replaced by two mods without a hook
+  (and hooks that need the replacer first), the same script object in two mods (winner by file name), copies of
+  game files (and ones older than the current game's), tile numbers, overlapping map cells, missing texture
+  packs / tile files, clothing GUIDs, sandbox options, loot lists one mod empties and another fills, removed
+  event handlers, global name clashes, declared incompatibilities, two variants of one Workshop item, missing
+  or unloadable requirements, Build 41 / version range, broken mod.info, Java mods. Optional mods
+  (`getActivatedMods():contains`) aren't flagged. Patches that require both mods of a pair solve its problems.
+* Roles for Zomboid mods (tiles, map, framework, gameplay, vehicles, items, clothing, building, traits, loot,
+  audio, animations, cosmetic, interface, patch, modpack, translation, Build 41 only).
+* Auto-sort: require and loadModAfter/Before first, code that uses another mod's globals after it, patches after
+  both, replacers before hooks, loot wipers before fillers, merged copies last, tiles / maps / frameworks early.
+* Compatch reports for Zomboid: both copies of shared files (and the game's), both versions of each function
+  and script object, a patch mod plan (mod.info with require / loadModAfter) and an AI prompt.
+* Crashes: every session log in `Zomboid\Logs`; one without the game's normal end is a crash. Errors are blamed
+  on the mod their stack trace names (`| MOD: name`); sessions that ended well clear their mods.
+
+### Everywhere
+* Notifications pop up in the bottom-left corner over the window (stacked, sliding in) instead of a strip that
+  pushed the page down. Short ones hide after a few seconds (paused while hovered, with a countdown line);
+  errors, crashes, waiting downloads, site checks, Play problems and the storage offer stay until handled.
+* One download at a time is the default; existing settings were set to 1 once.
+* Crash results come back through the app's own event queue.
+
+### Update (2026-12-05): Neon palette, new icon, handier tabs
+* **Neon palette** (Settings > Appearance; `common.py` `NEON`): near-black violet, cyan / magenta / per-tab neon
+  colours, Bahnschrift on Windows, the app name in capitals, primary buttons as glowing outlines, magenta fills
+  for selections and counters (`ACCENT_FILL`), a lit tube under the top bar (`Ribbon.neon`), and sharp corners
+  everywhere (`_neon_corners` trims customtkinter's corner radii before any widget exists; pills and dots stay
+  round). Always dark: the light/dark switch is hidden and the saved theme is kept for the other palettes.
+* **New icon** (`assets/icon.ico`, `assets/icon.png`, drawn by `tools/make_icon.py`): a shaded app tile with a
+  stack of mod layers and a play button; a simpler drawing for 16-32 px. Used for the .exe, every window, the
+  splash, the header, What's new and the Linux desktop entry; the About glyph matches it.
+* **Top bar**: Rescan, Updates and a new yellow **Check** (runs the playset check, then opens Conflicts) are
+  labelled buttons as tall as Play (`TOOL_BTN`); on a narrow window they fold to icons last.
+* **Conflicts**: the mods in a conflict's details (and the right-click menu) get **Remove**, which takes the mod
+  out of the playset, with Undo in the notice.
+* **Playsets**: a search box after the buttons (Ctrl+F; drag is paused while it filters). "Not in this
+  playset" has Role, Made for, Added, From and Shares files columns, and clicking one shows its details (what it
+  needs, which mods that are on it shares files with) with Add / Add turned off.
+* **Library**: a **Panels** view of picture cards (game version, On / Off / Update / Conflict / Missing, role,
+  size, version and file count), 80 at a time with "Show more"; click / Ctrl / Shift select, double-click opens
+  the folder, right-click has the list's menu.
+* **Browse**: a collection's side panel ends with the collection's own mod list (from Steam's
+  GetCollectionDetails), each with Catch and Add to list, and Catch all / Add all to the catch list.
+* **Add a game**: the game picker is a searchable list with a scrollbar (the drop-down ran off the screen).
+* **Loading screen**: the banner (`assets/splash.jpg`, drawn by `tools/make_banner.py`) with a cyan-to-magenta
+  progress bar, what's happening and the percentage. A plain Tk window on one canvas, sized and placed in real
+  screen pixels before it appears (`work_area(whole=True)`: the whole monitor the mouse is on, at its current
+  resolution) and put back in the middle if anything moves it; customtkinter's window scaling no longer touches
+  it. Checked centred to the pixel at 1366x768, 1920x1080, 2560x1440 (150 %) and 3440x1440 (125 %), and in the
+  built program.
+* **GitHub page**: README rebuilt around a banner (`docs/banner.png`), badges, a screenshot gallery, the three
+  palettes side by side and a games table, with the 2.x notes folded away; new screenshots throughout;
+  `docs/social-preview.png` for the repository's social preview; `docs/RELEASE_NOTES_3.0.md` for the release;
+  `tools/make_banner.py` draws the banner and preview from a screenshot. The welcome window names Project
+  Zomboid and Workshop games.
+
+### Update (2026-12-03): any game, steadier downloads, Zomboid analysis checked on a real collection
+* **Any game** (`app/games/generic.py`, `app/analysis/generic.py`): game menu > "Add a game..." (or remove in
+  Settings > Games). Pick from 67 Workshop games (app IDs checked against Steam's store) or type any app ID
+  (Look up asks Steam for the name); choose the mod folder. Registered at start into `launcher.GAMES`
+  (`kind: "generic"`), saved in settings.json `custom_games`. Scan: each folder = one mod (`.pmc-source` gives
+  its Workshop id/title). Install: the download (unwrapped from a single top folder) goes to
+  `<mod folder>\<mod name>` (or `<name> [id]` on a name clash), replacing an older copy of the same item. Check:
+  same relative path, different content hash = `g_file_clash` (code/data high or medium, assets low; docs and
+  identical copies ignored); report with diffs; Auto-sort puts the smaller mod later. Play: Steam
+  (`steam://run/<app>`) when owned, else the biggest program in the install folder, else asks once. No
+  Crashes/DLC tabs for them.
+* **SteamCMD** (`SteamSource.fetch_batch` / `_watch`): the staging `steamapps/workshop` folder is emptied before
+  and after each run. SteamCMD remembered every item it had downloaded there (appworkshop_<app>.acf); the app
+  moves the files out, so the next run tried to update from missing files ("Missing game files" -> Failure)
+  and then started "full workshop file validation" of 60+ items and sat there, until the 15-minute idle limit
+  for logged-in runs. Results are now read from SteamCMD's console_log.txt too (the only way with its own
+  console window); it is closed `LINGER` (40 s) after every item has its result, or after 180 s without
+  activity once logged in (900 s before, for Steam Guard); timeouts count as results.
+* **SkyMods**: its search pages (catalogue.smods.ru) now show a Cloudflare check too; when one search address
+  is blocked the other is tried before giving up (with the cooldowns from the 12-02 update).
+* **Crashes (Zomboid)**: a session without "GameThread exited." is a crash only with evidence: an
+  hs_err_pid*.log dated with the session (game folder from the log's java.home, the user folder) or an
+  exception / fatal error in the last 25 lines. Otherwise "closed" (Alt+F4 / Task Manager while loading);
+  history entries 3.0 recorded as crashes are re-checked.
+* **Zomboid analysis**, tested on a saved check of a 330-mod collection (720 issues before):
+  - `read_text` turns CRLF into LF. With "\r" left in, every `$`-anchored rule failed on Windows-made files,
+    so `local old = ISFoo.bar` wasn't seen as a hook: hooking mods showed as replacing functions outright.
+  - Hooks written `ISFoo["bar"]` or passed to hook helpers count; event removals of a file's own locals are
+    ignored, removals of the game's own handlers are low.
+  - `xuiskin` blocks add up (ScriptType flags without ResetExisting, from the game's code): no conflict.
+  - Patches: a mod replacing files of a mod it requires / loads after, files named after the other mod, or a
+    pack replacing files of many mods (`_patcher`) -> `patch_override` (info) and an Auto-sort edge putting it
+    after its base (Specific Loot vs 96 KI5 cars: the old rule put the bigger mod first and undid the patch).
+  - `duplicate_mod` skips add-ons of each other and also finds copies from different Workshop items (>= 80 %
+    of files).
+  - Roles: vehicle scripts weigh more (one script = one car), vehicle Lua, add-ons take their base's role,
+    loot by size of loot tables, models/shaders = Models & textures, name hints (weapons, clothing, music,
+    traits, NPCs...), small patches requiring two mods stay Patch.
+  - FACTS_VERSION 3, KNOWLEDGE_VERSION 2: every mod and the game are read again once.
+* `logs\launcher_<date>.log`: the Catch log on disk (14 days kept).
+
+### Update (2026-12-02): feedback on 3.0
+* **Download all no longer hangs on "Checking..."**: the required-mods lookup read each mod's Workshop page one
+  after another (two requests per mod, 40 s timeouts, Steam slowing repeated requests down), so 90 mods could
+  take many minutes. It now reads 8 pages at a time (`workshop.required_of`: one request, 15 s, one retry),
+  shows "Checking n/N", and stops after 75 s (`DEP_BUDGET`) to download with what it knows. Every check ends
+  with a result even when it fails, and a second press (Download all again, or a row's ↓) no longer throws the
+  first press's result away, which left its mods on "Checking..." for good. Pasted links being named show
+  "Looking up...".
+* **Human checks don't stop long runs**: a check that isn't ticked in time no longer blocks the site for the
+  rest of the run (which failed every remaining mod at once). The site rests 45 s, 90 s, 3, 5, 10, 10 min after
+  1-6 misses in a row (`net.CHECK_COOLDOWNS`; a pass resets it), and only then is left for the run. Mods that
+  missed their check get one more try on that site at the end (`Engine._second_chance`, `Item.check_failed`,
+  kept in the resume queue).
+* **Check window**: blocks ~80 ad, pop-under and tracker networks (`browser_helper.AD_HOSTS`, as WebView2
+  `--host-resolver-rules`; Cloudflare, the mod sites and the file storage are never blocked), turns off
+  `window.open` and removes ad frames and overlays after each page load; when a download's widget hangs it
+  reloads the page once before showing the window; closing it hides it; it is renewed every 25 operations
+  and restarts by itself if it dies. Settings > General: "Block ads, pop-ups and trackers in the check
+  window" (on).
+* **Collections on the catch list**: a pasted collection becomes one entry (`catch_groups`, saved in
+  `catch_list.json` "collections") showing "Name · N mods" and a combined status. Click to open it and remove
+  single mods; ↓ downloads its remaining mods; ✕ removes it with its mods (after asking).
+* **Browse, "Hide mods I have"**: pages are filled across the whole search (Steam's pages are read in order,
+  up to 12 per click, mods you have skipped) instead of filtering each of Steam's pages, which gave pages of
+  different lengths. Category chips measure their text as well as their requested size and lay out again once
+  drawn, so they can't squeeze together.
+* **Switching games restarts the app** into the chosen game after a confirmation (not while downloads or a
+  check run), so every tab starts fresh.
+* **Launch options** per game (Settings > Games), added by Play. Project Zomboid: Java options (`-Xmx`, `-D`,
+  `-agentlib:`, `-javaagent:`...) go before `--` and game options after it, as ProjectZomboid64.exe expects; a
+  `--` you type yourself is kept (`launcher.launch_args`).
+
 ## 2.2 (2026-11-20)
 
 Ready for Crusader Kings III 1.21 "Florin" and Silk and Silver, and a DLC tab.
