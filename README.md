@@ -49,9 +49,6 @@ No Paradox launcher needed.
 
 Full list: [CHANGELOG.md](CHANGELOG.md).
 
-<details>
-<summary><b>Earlier versions</b> (2.0, 2.1, 2.2)</summary>
-
 
 ## What it does
 
